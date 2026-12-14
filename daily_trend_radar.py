@@ -91,10 +91,18 @@ def run_daily_trend_radar(max_headlines: int = 25) -> dict:
 สำหรับแต่ละธีม ระบุหุ้นไทย SET/mai จำนวน 2-4 ticker ในรูป SYMBOL.BK ที่มีโอกาสได้ประโยชน์หรือเสียประโยชน์จริง อธิบายกลไกเชิงธุรกิจที่เชื่อมโยงข่าวกับรายได้ ต้นทุน margin หรือความเสี่ยงของแต่ละหุ้น หลีกเลี่ยงการสุ่ม ticker และหากหลักฐานไม่พอให้เลือกหุ้นที่เชื่อมโยงได้อย่างระมัดระวัง
 impact_direction ใช้ Positive เมื่อเป็นบวกต่อกลุ่มหุ้นที่เลือก, Negative เมื่อเป็นลบ, Mixed เมื่อมีทั้งผู้ได้และเสียประโยชน์ ตอบภาษาไทยในทุกช่องข้อความ และส่ง beneficiary_tickers เป็น ticker พร้อม .BK เท่านั้น\n\nข่าววันนี้:\n""" + "\n".join(lines)
     try:
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=30_000),
+        )
         response = client.models.generate_content(
             model=MODEL, contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=DailyTrendRadarSchema, temperature=0.2),
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=DailyTrendRadarSchema,
+                temperature=0.2,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=2),
+            ),
         )
         parsed = getattr(response, "parsed", None)
         if parsed is None and getattr(response, "text", None):

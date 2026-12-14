@@ -4,6 +4,7 @@ import argparse
 import logging
 import socket
 import sys
+from datetime import datetime
 from pathlib import Path
 import pandas as pd
 from analyzer import analyze_candidates
@@ -49,7 +50,17 @@ def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     logger.info("Step 1/5: Daily Top-Down Trend Radar")
-    radar = run_daily_trend_radar(max_headlines=25)
+    try:
+        radar = run_daily_trend_radar(max_headlines=25)
+    except Exception as exc:
+        logger.warning("Daily Trend Radar failed; continuing with neutral catalyst baseline: %s", exc)
+        radar = {
+            "generated_at": datetime.now().astimezone().isoformat(),
+            "headlines": [],
+            "themes": [],
+            "error": str(exc),
+            "catalyst_baseline": "Neutral",
+        }
     themes = radar.get("themes", [])
     radar_tickers = get_radar_tickers(radar)
     logger.info("Radar found %d headlines, %d hot themes and %d beneficiary tickers", len(radar.get("headlines", [])), len(themes), len(radar_tickers))

@@ -200,7 +200,7 @@ def download_stock_data(symbol: str, period: str = "1y") -> pd.DataFrame:
         try:
             interval = "1wk" if period in ("3y", "weekly") else "1d"
             with _YF_REQUEST_LOCK:
-                raw = yf.download(symbol, period=period, interval=interval, progress=False, auto_adjust=False, threads=False)
+                raw = yf.download(symbol, period=period, interval=interval, progress=False, auto_adjust=False, threads=False, timeout=30)
             return normalize_ohlcv_df(raw, symbol=symbol)
         except Exception as exc:
             if attempt == 0 and "locked" in str(exc).lower():
@@ -502,15 +502,20 @@ def _prepare_symbol(symbol: str, require_setup: bool, render_charts: bool) -> Op
 def _run_pool(tickers: list[str], require_setup: bool, max_workers: int, render_charts: bool) -> list[dict[str, Any]]:
     normalized = list(dict.fromkeys(t.strip().upper() if t.strip().upper().endswith(".BK") else f"{t.strip().upper()}.BK" for t in tickers if t.strip()))
     results: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(_prepare_symbol, sym, require_setup, render_charts): sym for sym in normalized}
-        for future in as_completed(futures):
-            try:
-                result = future.result()
-                if result:
-                    results.append(result)
-            except Exception as exc:
-                logger.warning("Error processing %s: %s", futures[future], exc)
+    batch_size = max(1, max_workers * 4)
+    for batch_start in range(0, len(normalized), batch_size):
+        batch = normalized[batch_start:batch_start + batch_size]
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {pool.submit(_prepare_symbol, sym, require_setup, render_charts): sym for sym in batch}
+            for future in as_completed(futures):
+                try:
+                    result = future.result()
+                    if result:
+                        results.append(result)
+                except Exception as exc:
+                    logger.warning("Error processing %s: %s", futures[future], exc)
+        completed = min(batch_start + len(batch), len(normalized))
+        print(f"[Progress] Processed {completed}/{len(normalized)} tickers", flush=True)
     return sorted(results, key=lambda x: x.get("turnover_mb", 0), reverse=True)
 
 

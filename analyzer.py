@@ -181,7 +181,10 @@ def analyze_candidates(
             candidate.update(evaluate_decision(candidate))
     prepared.sort(key=lambda x: (float(x[0].get("ranking_score", 0) or 0), float(x[0].get("trend_strength_score", 0) or 0), float(x[0].get("entry_quality_score", 0) or 0)), reverse=True)
     prepared = prepared[:max_candidates]
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=30_000),
+    )
     active_model = GEMINI_MODEL
     evaluated: list[dict[str, Any]] = []
     for idx, (candidate, news_bundle, matched) in enumerate(prepared):
@@ -204,7 +207,12 @@ def analyze_candidates(
                     logger.warning("Could not open chart %s: %s", image_path, exc)
         logger.info("Gemini analysis %d/%d: %s (confluence=%s)", idx + 1, len(prepared), symbol, bool(matched))
         try:
-            request_config = types.GenerateContentConfig(response_mime_type="application/json", response_schema=StockEvaluationSchema, temperature=0.2)
+            request_config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=StockEvaluationSchema,
+                temperature=0.2,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=2),
+            )
             try:
                 response = client.models.generate_content(model=active_model, contents=contents, config=request_config)
             except Exception as model_exc:
