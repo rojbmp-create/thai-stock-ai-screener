@@ -479,14 +479,39 @@ def _zigzag_addplot(df: pd.DataFrame, pivots: list[dict[str, Any]]):
 
 def analyze_wave_state(frame: pd.DataFrame, threshold_pct: float = 3.0,
                       pivots: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Anchor at the major low and validate the classical impulse constraints."""
-    pivots = pivots if pivots is not None else extract_zigzag_pivots(frame, threshold_pct)
+    """Select a macro wave count from the major low and carry its active leg to the latest bar."""
     state: dict[str, Any] = {"current_wave": "Wave count unclear", "summary": "ยังไม่พบโครงสร้างคลื่นที่ยืนยันได้",
                              "pivots": [], "target_fib": None, "invalidation": None,
                              "valid_impulse": False, "active_w3": False,
                              "corrective_phase": False, "new_cycle_setup": False,
                              "target_fib_100": None, "target_fib_1618": None}
-    if frame.empty or not pivots:
+    if frame.empty:
+        return state
+    # Use a coarser swing threshold for macro counting. The supplied pivots are
+    # retained as a fallback, while every consumer shares these macro pivots.
+    try:
+        deltas = pd.Series(frame.index).diff().dropna()
+        median_delta = deltas.median() if not deltas.empty else pd.Timedelta(days=1)
+    except Exception:
+        median_delta = pd.Timedelta(days=1)
+    if median_delta >= pd.Timedelta(days=3):
+        macro_threshold = 12.0
+        state["timeframe_class"] = "weekly+"
+    elif median_delta >= pd.Timedelta(hours=12):
+        macro_threshold = 6.0
+        state["timeframe_class"] = "daily"
+    else:
+        macro_threshold = 3.0
+        state["timeframe_class"] = "intraday"
+    macro_pivots = extract_zigzag_pivots(frame, macro_threshold)
+    if len(macro_pivots) >= 3:
+        pivots = macro_pivots
+    else:
+        pivots = list(pivots or [])
+        macro_pivots = pivots
+    state["macro_threshold_pct"] = macro_threshold
+    state["macro_pivots"] = macro_pivots
+    if not pivots:
         return state
     confirmed = pivots[:-1] if pivots and pivots[-1].get("index") == len(frame) - 1 else pivots
     lookback = min(len(frame), 156 if threshold_pct >= 5 else 126)
@@ -531,9 +556,11 @@ def analyze_wave_state(frame: pd.DataFrame, threshold_pct: float = 3.0,
             selected = selected[:3]
             state["current_wave"] = "W3 (Active)"
             state["active_w3"] = True
-            selected = selected + [{"type": "high", "date": frame.index[-1].strftime("%Y-%m-%d"),
+            active_w3_pivot = {"type": "high", "date": frame.index[-1].strftime("%Y-%m-%d"),
                                     "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
-                                    "price": round(current, 4), "active": True}]
+                                    "price": round(current, 4), "active": True}
+            selected = selected + [active_w3_pivot]
+            pivots.append(active_w3_pivot)
             labels = labels + ["W3 (Active)"]
         else:
             labels = ["0", "W1", "W2"]
@@ -610,11 +637,54 @@ def analyze_wave_state(frame: pd.DataFrame, threshold_pct: float = 3.0,
                 if close < prior and close < prior3:
                     state["current_wave"] = "Corrective Phase C (Active)"
                     state["cycle_phase"] = "C active"
+                    active_label, active_type = "C (Active)", "low"
+                elif close > prior and close > prior3:
+                    state["current_wave"] = "Corrective Phase B (Active)"
+                    state["cycle_phase"] = "B active"
+                    active_label, active_type = "B (Active)", "high"
+                else:
+                    active_label = active_type = None
+                if active_label:
+                    active = {"type": active_type, "date": frame.index[-1].strftime("%Y-%m-%d"),
+                              "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
+                              "price": round(float(frame.Close.iloc[-1]), 4), "label": active_label, "active": True}
+                    state_pivots.append(active); macro_pivots.append(active)
+            elif len(correction) == 1:
+                close = float(frame.Close.iloc[-1])
+                prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else close
+                prior3 = float(frame.Close.iloc[-3]) if len(frame) > 2 else prior
+                if close > prior and close > prior3:
+                    state["current_wave"] = "Corrective Phase B (Active)"
+                    state["cycle_phase"] = "B active"
+                    active = {"type": "high", "date": frame.index[-1].strftime("%Y-%m-%d"),
+                              "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
+                              "price": round(close, 4), "label": "B (Active)", "active": True}
+                    state_pivots.append(active); macro_pivots.append(active)
             state["summary"] = "0 → W1 → W2 → W3 → W4 → W5 → " + " → ".join(correction_labels)
             state["summary"] += " (จบคลื่น C / เตรียมขึ้นรอบใหม่)" if state["new_cycle_setup"] else " (พักฐาน A-B-C — รอย่อจบ C)"
         else:
             state["current_wave"] = "W5 Complete"
             state["summary"] = "0 → W1 → W2 → W3 → W4 → W5 (Impulse validated)"
+            close = float(frame.Close.iloc[-1])
+            prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else close
+            prior3 = float(frame.Close.iloc[-3]) if len(frame) > 2 else prior
+            if close < prior and close < prior3:
+                state["current_wave"] = "Corrective Phase A (Active)"
+                state["corrective_phase"] = True
+                state["cycle_phase"] = "A active"
+                active = {"type": "low", "date": frame.index[-1].strftime("%Y-%m-%d"),
+                          "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
+                          "price": round(close, 4), "label": "A (Active)", "active": True}
+                state_pivots.append(active); macro_pivots.append(active)
+    elif base_valid:
+        target100 = w2 + (w1 - w0)
+        target1618 = w2 + 1.618 * (w1 - w0)
+        atr = float(frame.ATR14.iloc[-1]) if "ATR14" in frame and pd.notna(frame.ATR14.iloc[-1]) else w2 * .02
+        state["target_fib_100"] = round(target100, 2)
+        state["target_fib_1618"] = round(target1618, 2)
+        state["target_fib"] = round(target1618, 2)
+        state["invalidation"] = round(max(.01, w2 - .25 * atr), 2)
+        state["target_method"] = "Wave 1 length projected from Wave 2 (100% / 161.8%)"
     else:
         state["summary"] = " → ".join(str(p["label"]) for p in state_pivots)
     state["target"] = state["target_fib"]
@@ -628,6 +698,38 @@ def analyze_wave_state(frame: pd.DataFrame, threshold_pct: float = 3.0,
             state["target_method"] = "1.618 swing projection fallback"
         if state["invalidation"] is None:
             state["invalidation"] = round(max(.01, (prior_lows[-1] if prior_lows else close - atr) - .25 * atr), 2)
+    # Carry the macro path to the latest candle even when the current leg has
+    # not met the rules for a named wave. This endpoint is explicitly unlabeled
+    # as W/A/B/C so it cannot imply a confirmed count.
+    if not any(int(p.get("index", -1)) == len(frame) - 1 for p in state_pivots):
+        close = float(frame.Close.iloc[-1])
+        last_macro = macro_pivots[-1] if macro_pivots else None
+        endpoint_type = "high" if last_macro is None or close >= float(last_macro["price"]) else "low"
+        endpoint = {"type": endpoint_type, "date": frame.index[-1].strftime("%Y-%m-%d"),
+                    "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
+                    "price": round(close, 4), "label": "Current (unconfirmed)", "active": True}
+        state_pivots.append(endpoint)
+        if not any(int(p.get("index", -1)) == len(frame)-1 for p in macro_pivots):
+            macro_pivots.append(endpoint)
+    # Rank every structurally valid candidate by terminal-bar proximity first,
+    # then by completeness. The emitted labels follow this rightmost candidate.
+    wave_candidates = []
+    if base_valid:
+        wave_candidates.append({"name": "0-W1-W2", "terminal_index": int(selected[2].get("index", 0)), "depth": 3})
+    if state.get("valid_impulse"):
+        wave_candidates.append({"name": "0-W1-W2-W3-W4-W5", "terminal_index": int(sequence[5].get("index", 0)), "depth": 6})
+    if state.get("corrective_phase"):
+        corrective_points = [p for p in state_pivots if p.get("label", "").startswith(("A", "B", "C"))]
+        if corrective_points:
+            wave_candidates.append({"name": "0-W1-W2-W3-W4-W5-A-B-C", "terminal_index": int(corrective_points[-1].get("index", 0)), "depth": 6 + len(corrective_points)})
+    if state.get("active_w3"):
+        wave_candidates.append({"name": "0-W1-W2-W3-active", "terminal_index": len(frame) - 1, "depth": 4})
+    if wave_candidates:
+        for candidate in wave_candidates:
+            candidate["score"] = candidate["terminal_index"] * 100 + candidate["depth"]
+        state["wave_candidates"] = sorted(wave_candidates, key=lambda candidate: candidate["score"], reverse=True)
+        state["selected_macro_candidate"] = state["wave_candidates"][0]["name"]
+        state["selection_policy"] = "rightmost terminal bar, then validated structure depth"
     state["target"] = state["target_fib"]
     return state
 
@@ -755,6 +857,7 @@ def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Pat
     plot_df = frame.tail(tail_bars or (156 if label == "1W" else CHART_DAYS)).copy()
     pivots = extract_zigzag_pivots(frame, threshold)
     wave_state = wave_state or analyze_wave_state(frame, threshold, pivots)
+    pivots = wave_state.get("macro_pivots") or pivots
     reversal_summary = reversal_summary if reversal_summary is not None else detect_reversal_summary(frame, wave_state)
     adds = [mpf.make_addplot(plot_df[col], color=color, width=1)
             for col, color in zip(emas, ["blue", "orange", "green", "purple"])
@@ -908,7 +1011,9 @@ def _prepare_symbol(symbol: str, require_setup: bool, render_charts: bool) -> Op
         return None
     metrics["symbol"] = symbol
     metrics.update({"return_6m_pct": round(ret6,2), "return_3d_pct": round(ret3,2), "pullback_20d_pct": round(float(current.Pullback_20d_Pct),2), "overextended": overextended,
-                    "candlestick_patterns": candle_signals, "zigzag_1d": daily_pivots, "zigzag_1w": weekly_pivots,
+                    "candlestick_patterns": candle_signals,
+                    "zigzag_1d": wave_state_1d.get("macro_pivots", daily_pivots),
+                    "zigzag_1w": wave_state_1w.get("macro_pivots", weekly_pivots),
                     "wave_probability_1d": daily_wave_probability, "wave_probability_1w": weekly_wave_probability,
                     "wave_state_1d": wave_state_1d, "wave_state_1w": wave_state_1w,
                     "reversal_summary": reversal_summary_1d})
