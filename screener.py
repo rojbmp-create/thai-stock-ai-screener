@@ -357,6 +357,7 @@ def detect_candlestick_patterns(df: pd.DataFrame) -> dict[str, list[str]]:
         elif near_20d_high: bearish.append("Shooting_Star")
     if c.Close < c.Open and b.Close > b.Open and c.Open >= b.Close and c.Close <= b.Open: bearish.append("Bearish_Engulfing")
     if a.Close > a.Open and prev_body <= abs(float(a.Close)-float(a.Open))*.5 and c.Close < c.Open and c.Close < (float(a.Open)+float(a.Close))/2: bearish.append("Evening_Star")
+    if body <= rng*.1 and lower >= rng*.6 and upper <= rng*.1: bullish.append("Dragonfly_Doji")
     return {"bullish": bullish, "bearish": bearish}
 
 
@@ -408,35 +409,146 @@ def _zigzag_addplot(df: pd.DataFrame, pivots: list[dict[str, Any]]):
     return mpf.make_addplot(series, color="magenta", width=1.2, linestyle="dashed", marker="o", markersize=20)
 
 
+def _wave_labels(pivots: list[dict[str, Any]]) -> list[str]:
+    """Assign readable heuristic Elliott labels to the latest six alternating pivots."""
+    labels = [""] * len(pivots)
+    if not pivots:
+        return labels
+    start = max(0, len(pivots) - 6)
+    recent = pivots[start:]
+    if len(recent) >= 2 and recent[0].get("type") == recent[-1].get("type"):
+        start += 1
+        recent = pivots[start:]
+    tags = ["0", "W1", "W2", "W3", "W4", "W5"] if len(recent) >= 5 else ["0", "A", "B", "C"]
+    tags = tags[-len(recent):]
+    for offset, tag in enumerate(tags):
+        labels[start + offset] = tag
+    return labels
+
+
+def _draw_chart_annotations(ax, frame: pd.DataFrame, pivots: list[dict[str, Any]],
+                            threshold: float, target_price: float | None = None,
+                            invalidation_price: float | None = None) -> None:
+    """Draw wave pivot labels, optional risk levels, and bullish reversal markers."""
+    visible_start = frame.index[0]
+    labels = _wave_labels(pivots)
+    index_by_day = {pd.Timestamp(ts).strftime("%Y-%m-%d"): ts for ts in frame.index}
+    visible_pivots = []
+    y_span = max(float(frame.High.max() - frame.Low.min()), float(frame.Close.mean()) * .05, .01)
+    for pivot, label in zip(pivots, labels):
+        ts = index_by_day.get(pivot["date"])
+        if ts is None or ts < visible_start:
+            continue
+        price = float(pivot["price"])
+        visible_pivots.append((ts, price))
+        if not label:
+            continue
+        is_high = pivot["type"] == "high"
+        ax.annotate(
+            f"{label}\n{price:.2f}", (int(frame.index.get_loc(ts)), price),
+            xytext=(0, 13 if is_high else -17), textcoords="offset points",
+            ha="center", va="bottom" if is_high else "top", fontsize=7,
+            fontweight="bold", color="white",
+            bbox={"boxstyle": "round,pad=0.25", "fc": "#7a1fa2", "ec": "white", "lw": .6, "alpha": .96},
+            arrowprops={"arrowstyle": "-", "color": "#7a1fa2", "lw": .7},
+            annotation_clip=False, zorder=8,
+        )
+    # Until the AI trade plan is available, display heuristic Fibonacci levels
+    # from the latest swing impulse and its correction low.
+    recent = [(p["type"], float(p["price"])) for p in pivots[-5:]]
+    if len(recent) >= 3:
+        lows = [price for kind, price in recent if kind == "low"]
+        highs = [price for kind, price in recent if kind == "high"]
+        if target_price is None and len(lows) >= 2 and highs:
+            target_price = lows[-1] + abs(highs[-1] - lows[-2]) * 1.618
+        if invalidation_price is None and lows:
+            invalidation_price = lows[-1]
+    latest_reversals: list[tuple[pd.Timestamp, str, float]] = []
+    # Show pattern labels on bars within the recent 20-bar window; pattern tests use
+    # the same 3-candle rules as the screener and only annotate confirmed bars.
+    begin = max(2, len(frame) - 20)
+    for idx in range(begin, len(frame)):
+        found = detect_candlestick_patterns(frame.iloc[idx - 2:idx + 1])["bullish"]
+        if not found:
+            continue
+        row = frame.iloc[idx]
+        ts = frame.index[idx]
+        near_swing_low = any(t <= ts and abs(price - float(row.Low)) <= y_span * .07 for t, price in visible_pivots)
+        if near_swing_low or idx >= len(frame) - 5:
+            display = found[0].replace("Bullish_", "").replace("_", " ")
+            latest_reversals.append((ts, display, float(row.Low)))
+    for ts, name, low in latest_reversals:
+        ax.annotate(f"▲ {name}", (int(frame.index.get_loc(ts)), low),
+                    xytext=(0, -25), textcoords="offset points", ha="center",
+                    fontsize=7, color="#064d32", fontweight="bold",
+                    bbox={"boxstyle": "round,pad=0.25", "fc": "#9ef0c5", "ec": "#087e4b", "lw": .6},
+                    arrowprops={"arrowstyle": "-|>", "color": "#087e4b", "lw": .8},
+                    annotation_clip=False, zorder=9)
+    for level, text, color in ((target_price, "Target", "#008f68"),
+                               (invalidation_price, "SL / Invalidation", "#dc3545")):
+        if level is not None and np.isfinite(level) and level > 0:
+            ax.axhline(float(level), color=color, linestyle="--", linewidth=1.0, alpha=.9)
+            ax.text(.995, float(level), f" {text} {float(level):.2f}", transform=ax.get_yaxis_transform(),
+                    ha="right", va="bottom", fontsize=7, color=color,
+                    bbox={"boxstyle": "round,pad=0.2", "fc": "white", "ec": color, "alpha": .9})
+
+
+def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Path,
+                                     label: str, threshold: float, emas: list[str],
+                                     target_price: float | None = None,
+                                     invalidation_price: float | None = None) -> None:
+    import matplotlib.pyplot as plt
+
+    plot_df = frame.tail(156 if label == "1W" else CHART_DAYS).copy()
+    pivots = extract_zigzag_pivots(frame, threshold)
+    adds = [mpf.make_addplot(plot_df[col], color=color, width=1)
+            for col, color in zip(emas, ["blue", "orange", "green", "purple"])
+            if col in plot_df and plot_df[col].notna().any()]
+    zigzag = pd.Series(np.nan, index=plot_df.index, dtype=float)
+    visible = []
+    for pivot in pivots:
+        ts = next((i for i in plot_df.index if i.strftime("%Y-%m-%d") == pivot["date"]), None)
+        if ts is not None:
+            visible.append((ts, float(pivot["price"])))
+    for (start_ts, start_price), (end_ts, end_price) in zip(visible, visible[1:]):
+        segment = plot_df.index[(plot_df.index >= start_ts) & (plot_df.index <= end_ts)]
+        if len(segment) > 1:
+            zigzag.loc[segment] = np.linspace(start_price, end_price, len(segment))
+    for ts, price in visible:
+        zigzag.loc[ts] = price
+    if zigzag.notna().any():
+        adds.append(mpf.make_addplot(zigzag, color="#a020f0", width=1.5, linestyle="dashed"))
+    fig, axes = mpf.plot(plot_df, type="candle", style="charles", volume=True, addplot=adds or None,
+                         title=f"{symbol} — {label} Elliott Wave & Reversal Candles",
+                         ylabel="THB", figsize=(13, 7), returnfig=True, tight_layout=True)
+    ax = axes[0]
+    recent = [(p["type"], float(p["price"])) for p in pivots[-5:]]
+    if len(recent) >= 3:
+        lows = [price for kind, price in recent if kind == "low"]
+        highs = [price for kind, price in recent if kind == "high"]
+        if target_price is None and len(lows) >= 2 and highs:
+            target_price = lows[-1] + abs(highs[-1] - lows[-2]) * 1.618
+        if invalidation_price is None and lows:
+            invalidation_price = lows[-1]
+    _draw_chart_annotations(ax, plot_df, pivots, threshold, target_price, invalidation_price)
+    levels = [float(x) for x in (target_price, invalidation_price) if x is not None and np.isfinite(x) and x > 0]
+    ymin, ymax = float(plot_df.Low.min()), float(plot_df.High.max())
+    if levels:
+        ymin, ymax = min(ymin, *levels), max(ymax, *levels)
+    span = max(ymax - ymin, float(plot_df.Close.mean()) * .05, .01)
+    ax.set_ylim(ymin - span * .15, ymax + span * .15)
+    fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=.22)
+    plt.close(fig)
+
+
 def render_multi_charts(symbol: str, daily: pd.DataFrame, weekly: pd.DataFrame, output_dir: Path = CHARTS_DIR) -> tuple[Path, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_dir / f"{symbol}_1W.png", output_dir / f"{symbol}_1D.png"
-    for frame, path, label, tail, emas, threshold in ((weekly, paths[0], "1W", 156, [], 5.0), (daily, paths[1], "1D", 126, ["EMA10","EMA20","EMA50","EMA200"], 3.0)):
-        plot_df = frame.tail(tail).copy()
-        pivots = extract_zigzag_pivots(frame, threshold)
-        adds = [mpf.make_addplot(plot_df[col], color=color, width=1) for col,color in zip(emas,["blue","orange","green","purple"]) if col in plot_df and plot_df[col].notna().any()]
-        pivser = pd.Series(np.nan, index=plot_df.index, dtype=float)
-        pivot_markers = pd.Series(np.nan, index=plot_df.index, dtype=float)
-        pivot_points = []
-        for pivot in pivots:
-            ts = pd.Timestamp(pivot["date"])
-            if ts in pivser.index:
-                pivot_points.append((ts, float(pivot["price"])))
-                pivot_markers.loc[ts] = float(pivot["price"])
-        for (start_ts, start_price), (end_ts, end_price) in zip(pivot_points, pivot_points[1:]):
-            segment = plot_df.index[(plot_df.index >= start_ts) & (plot_df.index <= end_ts)]
-            if len(segment) > 1:
-                pivser.loc[segment] = np.linspace(start_price, end_price, len(segment))
-        for ts, price in pivot_points:
-            pivser.loc[ts] = price
-        adds.append(mpf.make_addplot(pivser, color="magenta", width=1.5, linestyle="dashed"))
-        if pivot_markers.notna().any():
-            adds.append(mpf.make_addplot(pivot_markers, type="scatter", color="magenta", marker="o", markersize=35))
-        wave_p = estimate_wave_probabilities(frame, threshold)
-        prob_line = f"W3/Impulse {wave_p['wave_3_continuation_pct']}% | W2/W4 pullback {wave_p['wave_2_4_pullback_pct']}% | W5 exhaustion {wave_p['wave_5_exhaustion_pct']}%"
-        mpf.plot(plot_df, type="candle", style="charles", volume=True, addplot=adds,
-                 title=f"{symbol} — {label} Swing Structure\nScenario estimate: {prob_line}", ylabel="THB", figsize=(13,7),
-                 savefig=dict(fname=str(path),dpi=135,bbox_inches="tight"))
+    for frame, path, label, emas, threshold in ((weekly, paths[0], "1W", [], 5.0),
+                                                (daily, paths[1], "1D", ["EMA10", "EMA20", "EMA50", "EMA200"], 3.0)):
+        if frame.empty:
+            continue
+        _render_candles_with_annotations(symbol, frame, path, label, threshold, emas)
     return paths
 
 
@@ -472,12 +584,8 @@ def evaluate_stage1_at_index(df: pd.DataFrame, idx: int) -> Optional[dict[str, A
 def render_chart(symbol: str, df: pd.DataFrame, output_dir: Path = CHARTS_DIR) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{symbol}.png"
-    plot_df = df.tail(CHART_DAYS).copy()
-    overlays = [("EMA10", "blue", 1.0), ("EMA20", "orange", 1.0), ("EMA50", "green", 1.1), ("EMA200", "purple", 1.3)]
-    adds = [mpf.make_addplot(plot_df[col], color=color, width=width) for col, color, width in overlays if col in plot_df and plot_df[col].notna().any()]
-    mpf.plot(plot_df, type="candle", style="charles", volume=True, addplot=adds or None,
-             title=f"{symbol} - 126 Trading Days | EMA10/20/50/200", ylabel="Price (THB)", ylabel_lower="Volume",
-             figsize=(13, 7), savefig=dict(fname=str(path), dpi=135, bbox_inches="tight"))
+    _render_candles_with_annotations(symbol, df, path, "1D", 3.0,
+                                     ["EMA10", "EMA20", "EMA50", "EMA200"])
     return path
 
 
