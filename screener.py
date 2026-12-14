@@ -210,6 +210,41 @@ def download_stock_data(symbol: str, period: str = "1y") -> pd.DataFrame:
     return pd.DataFrame()
 
 
+def download_latest_prices(symbols: list[str]) -> dict[str, dict[str, float]]:
+    """Fetch latest close and daily percentage move for tracked symbols."""
+    normalized = list(dict.fromkeys(
+        s.strip().upper() if s.strip().upper().endswith(".BK") else f"{s.strip().upper()}.BK"
+        for s in symbols if s and s.strip()
+    ))
+    if not normalized:
+        return {}
+    _ensure_yfinance_cache()
+    results: dict[str, dict[str, float]] = {}
+    batch_size = 25
+    for start in range(0, len(normalized), batch_size):
+        batch = normalized[start:start + batch_size]
+        try:
+            with _YF_REQUEST_LOCK:
+                raw = yf.download(batch, period="5d", interval="1d", progress=False,
+                                  auto_adjust=False, threads=False, timeout=30, group_by="ticker")
+            for symbol in batch:
+                frame = normalize_ohlcv_df(raw, symbol=symbol)
+                if frame.empty:
+                    continue
+                closes = pd.to_numeric(frame["Close"], errors="coerce").dropna()
+                if closes.empty:
+                    continue
+                latest = float(closes.iloc[-1])
+                previous = float(closes.iloc[-2]) if len(closes) > 1 else latest
+                change_pct = ((latest / previous) - 1.0) * 100.0 if previous else 0.0
+                results[symbol] = {"latest_close": latest, "daily_change_pct": change_pct}
+        except Exception as exc:
+            logger.warning("Latest-price batch failed (%d-%d/%d): %s", start + 1,
+                           min(start + len(batch), len(normalized)), len(normalized), exc)
+        print(f"[Portfolio] Priced {min(start + len(batch), len(normalized))}/{len(normalized)} tickers", flush=True)
+    return results
+
+
 def _safe_float(row: pd.Series, key: str, default: float = 0.0) -> float:
     value = row.get(key, default)
     return default if pd.isna(value) else float(value)

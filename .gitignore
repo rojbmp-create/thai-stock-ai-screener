@@ -9,3 +9,10 @@ public/index.html
 .firebase/
 firebase-debug.log
 ui-debug.log
+# Keep credentials out of Git, including Firebase service-account exports.
+*service-account*.json
+*service_account*.json
+*private*key*.json
+*Private*key*.json
+*firebase-adminsdk*.json
+*key*.json

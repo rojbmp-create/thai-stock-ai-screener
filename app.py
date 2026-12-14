@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import logging
+import json
 import socket
 import sys
 from datetime import datetime
@@ -12,13 +13,14 @@ from backtester import run_backtest
 from daily_trend_radar import get_radar_tickers, run_daily_trend_radar
 from news_fetcher import fetch_stock_news_bundle
 from notifier import notify_results
-from screener import evaluate_specific_tickers, screen_stocks
+from screener import download_latest_prices, evaluate_specific_tickers, screen_stocks
 from stock_list import ensure_stock_list, load_stock_symbols
 from decision_engine import evaluate_decision
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR, CHARTS_DIR, OUTPUT_DIR = BASE_DIR / "data", BASE_DIR / "charts", BASE_DIR / "output"
 TOP10_CSV_PATH = OUTPUT_DIR / "top10_today.csv"
+WATCHLIST_PATH = BASE_DIR / "watchlist.json"
 MAX_GEMINI_CANDIDATES = 15
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("app")
@@ -42,6 +44,62 @@ def _candidate_priority(item: dict) -> tuple:
     wave_setup = 2 if "Wave_Pullback_Entry" in setup else 1 if "Early_Breakout" in setup else 0
     extension_penalty = 1 if item.get("overextended") else 0
     return (-extension_penalty, wave_setup, float(item.get("float_absorption_pct") or 0), float(v5.get("ranking_score", 0)), float(v5.get("trend_strength_score", 0)), float(v5.get("entry_quality_score", 0)), bool(item.get("is_daily_trend_match")), setup_quality)
+
+
+def _load_watchlist() -> dict:
+    if not WATCHLIST_PATH.exists():
+        return {"manual": [], "ai_auto": [], "closed_history": []}
+    try:
+        data = json.loads(WATCHLIST_PATH.read_text(encoding="utf-8"))
+        return {"manual": data.get("manual", [])[:10], "ai_auto": data.get("ai_auto", [])[:10],
+                "closed_history": data.get("closed_history", [])}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Could not read watchlist.json; starting with empty lists: %s", exc)
+        return {"manual": [], "ai_auto": [], "closed_history": []}
+
+
+def _update_ai_watchlist(watchlist: dict, top_stocks: list[dict]) -> None:
+    tracked = {str(x.get("ticker", "")).upper() for x in watchlist["ai_auto"]}
+    for stock in top_stocks:
+        ticker = str(stock.get("symbol", "")).upper()
+        if not ticker or ticker in tracked or len(watchlist["ai_auto"]) >= 10:
+            continue
+        entry = float(stock.get("current_price", stock.get("close", 0)) or 0)
+        if entry <= 0:
+            continue
+        watchlist["ai_auto"].append({
+            "ticker": ticker, "entry_price": entry, "budget_thb": 5000,
+            "target_price": stock.get("validated_take_profit", stock.get("wave_target_price")),
+            "stop_loss": stock.get("validated_stop_loss", stock.get("invalidation_level")),
+            "entry_date": datetime.now().astimezone().date().isoformat(),
+            "note": "AI screener paper trade", "signal_date": datetime.now().astimezone().date().isoformat(),
+        })
+        tracked.add(ticker)
+
+
+def _refresh_watchlist_prices(watchlist: dict) -> dict:
+    for key in ("manual", "ai_auto"):
+        watchlist[key] = [x for x in watchlist.get(key, []) if isinstance(x, dict) and x.get("ticker")][:10]
+    symbols = [x["ticker"] for key in ("manual", "ai_auto") for x in watchlist[key]]
+    prices = download_latest_prices(symbols)
+    commission = 0.0034
+    for key in ("manual", "ai_auto"):
+        for item in watchlist[key]:
+            price = prices.get(str(item["ticker"]).upper(), {})
+            latest = float(price.get("latest_close", item.get("latest_close", item.get("entry_price", 0))) or 0)
+            entry = float(item.get("entry_price", 0) or 0)
+            budget = float(item.get("budget_thb", 5000) or 5000)
+            shares = int(budget // entry) if entry > 0 else 0
+            capital = shares * entry
+            gross = shares * (latest - entry)
+            fee = capital * commission
+            item.update({"latest_close": latest, "daily_change_pct": float(price.get("daily_change_pct", 0)),
+                         "shares": shares, "net_pnl_thb": round(gross - fee, 2),
+                         "net_pnl_pct": round((gross - fee) / capital * 100, 2) if capital else 0.0})
+            target, stop = float(item.get("target_price") or 0), float(item.get("stop_loss") or 0)
+            item["status"] = "🎯 Hit TP" if target and latest >= target else "🛑 Hit SL" if stop and latest <= stop else "⚠️ Near SL" if stop and latest <= stop * 1.03 else "🟢 Holding"
+    WATCHLIST_PATH.write_text(json.dumps(watchlist, ensure_ascii=False, indent=2), encoding="utf-8")
+    return watchlist
 
 
 def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) -> None:
@@ -99,6 +157,15 @@ def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) 
         logger.error("AI analysis unavailable: %s", exc)
         top10 = []
 
+    watchlist = _load_watchlist()
+    _update_ai_watchlist(watchlist, top10)
+    watchlist = _refresh_watchlist_prices(watchlist)
+    if top10:
+        tracked_ai = {str(x.get("ticker", "")).upper() for x in watchlist["ai_auto"]}
+        for stock in top10:
+            if str(stock.get("symbol", "")).upper() in tracked_ai:
+                stock["already_ai_tracked"] = True
+
     csv_rows = []
     for rank, item in enumerate(top10, 1):
         row = {k: v for k, v in item.items() if k not in ("news_headlines", "matched_daily_trends")}
@@ -111,7 +178,7 @@ def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) 
 
     logger.info("Step 5/5: Generate and open HTML dashboard")
     report = notify_results(top10, total_screened=len(screened), open_browser=open_browser,
-                            daily_trends=themes, radar_headlines=radar.get("headlines", []))
+                            daily_trends=themes, radar_headlines=radar.get("headlines", []), watchlist=watchlist)
     logger.info("Dual-Engine pipeline complete. Report: %s", report)
 
 
