@@ -245,6 +245,47 @@ def download_latest_prices(symbols: list[str]) -> dict[str, dict[str, float]]:
     return results
 
 
+CUSTOM_TIMEFRAME_SPECS = {
+    "15m": ("60d", "15m", True),
+    "30m": ("60d", "30m", True),
+    "1h": ("730d", "1h", True),
+    "4h": ("730d", "1h", True),
+    "1d": ("2y", "1d", False),
+    "1wk": ("5y", "1wk", False),
+}
+
+
+def normalize_custom_ticker(ticker: str) -> str:
+    value = ticker.strip().upper()
+    if not value:
+        raise ValueError("Ticker cannot be empty")
+    return value if "." in value else f"{value}.BK"
+
+
+def fetch_custom_timeframe_data(ticker: str, timeframe: str) -> pd.DataFrame:
+    """Fetch bars at a user-selected timeframe, resampling 1h bars for 4h."""
+    timeframe = timeframe.strip().lower()
+    if timeframe not in CUSTOM_TIMEFRAME_SPECS:
+        raise ValueError(f"Unsupported timeframe {timeframe!r}; choose from {', '.join(CUSTOM_TIMEFRAME_SPECS)}")
+    symbol = normalize_custom_ticker(ticker)
+    period, interval, intraday = CUSTOM_TIMEFRAME_SPECS[timeframe]
+    _ensure_yfinance_cache()
+    with _YF_REQUEST_LOCK:
+        raw = yf.download(symbol, period=period, interval=interval, progress=False,
+                          auto_adjust=False, threads=False, timeout=30)
+    frame = normalize_ohlcv_df(raw, symbol=symbol)
+    if frame.empty:
+        return frame
+    if intraday:
+        frame = frame.loc[(frame["Volume"] > 0) & (frame["High"] > frame["Low"])].copy()
+    if timeframe == "4h" and not frame.empty:
+        frame = frame.resample("4h", origin="start_day", offset="9h30min", label="left", closed="left").agg(
+            {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+        ).dropna(subset=["Open", "High", "Low", "Close"])
+        frame = frame.loc[(frame["Volume"] > 0) & (frame["High"] > frame["Low"])].copy()
+    return frame
+
+
 def _safe_float(row: pd.Series, key: str, default: float = 0.0) -> float:
     value = row.get(key, default)
     return default if pd.isna(value) else float(value)
@@ -477,7 +518,13 @@ def _draw_chart_annotations(ax, frame: pd.DataFrame, pivots: list[dict[str, Any]
         if near_swing_low or idx >= len(frame) - 5:
             display = found[0].replace("Bullish_", "").replace("_", " ")
             latest_reversals.append((ts, display, float(row.Low)))
-    for ts, name, low in latest_reversals:
+    compact_reversals: list[tuple[pd.Timestamp, str, float]] = []
+    for candidate in latest_reversals:
+        if compact_reversals and frame.index.get_loc(candidate[0]) - frame.index.get_loc(compact_reversals[-1][0]) <= 3:
+            compact_reversals[-1] = candidate
+        else:
+            compact_reversals.append(candidate)
+    for ts, name, low in compact_reversals:
         ax.annotate(f"▲ {name}", (int(frame.index.get_loc(ts)), low),
                     xytext=(0, -25), textcoords="offset points", ha="center",
                     fontsize=7, color="#064d32", fontweight="bold",
@@ -496,10 +543,11 @@ def _draw_chart_annotations(ax, frame: pd.DataFrame, pivots: list[dict[str, Any]
 def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Path,
                                      label: str, threshold: float, emas: list[str],
                                      target_price: float | None = None,
-                                     invalidation_price: float | None = None) -> None:
+                                     invalidation_price: float | None = None,
+                                     tail_bars: int | None = None) -> None:
     import matplotlib.pyplot as plt
 
-    plot_df = frame.tail(156 if label == "1W" else CHART_DAYS).copy()
+    plot_df = frame.tail(tail_bars or (156 if label == "1W" else CHART_DAYS)).copy()
     pivots = extract_zigzag_pivots(frame, threshold)
     adds = [mpf.make_addplot(plot_df[col], color=color, width=1)
             for col, color in zip(emas, ["blue", "orange", "green", "purple"])
@@ -586,6 +634,17 @@ def render_chart(symbol: str, df: pd.DataFrame, output_dir: Path = CHARTS_DIR) -
     path = output_dir / f"{symbol}.png"
     _render_candles_with_annotations(symbol, df, path, "1D", 3.0,
                                      ["EMA10", "EMA20", "EMA50", "EMA200"])
+    return path
+
+
+def render_custom_timeframe_chart(ticker: str, timeframe: str, frame: pd.DataFrame,
+                                  output_dir: Path = CHARTS_DIR) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / f"{ticker}_{timeframe}_custom.png"
+    threshold = 5.0 if timeframe == "1wk" else 3.0
+    emas = [c for c in ("EMA10", "EMA20", "EMA50", "EMA200") if c in frame]
+    bars = 320 if timeframe in {"15m", "30m", "1h", "4h"} else 260
+    _render_candles_with_annotations(ticker, frame, path, timeframe, threshold, emas, tail_bars=bars)
     return path
 
 

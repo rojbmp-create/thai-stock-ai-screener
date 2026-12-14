@@ -2,6 +2,16 @@ name: Thai Stock AI Daily Scan
 
 on:
   workflow_dispatch:
+    inputs:
+      tickers:
+        description: 'Optional comma-separated symbols, e.g. ITC,PRM'
+        required: false
+        type: string
+      timeframes:
+        description: 'Comma-separated frames: 15m,30m,1h,4h,1d,1wk'
+        required: false
+        default: '15m,1h,1d'
+        type: string
   schedule:
     # GitHub Actions uses UTC: 09:15 and 17:20 Asia/Bangkok (UTC+7), weekdays.
     - cron: '15 2 * * 1-5'
@@ -34,10 +44,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run full-market scan and generate report
-        run: python app.py --no-browser
+      - name: Run full-market or targeted analysis and generate report
+        run: |
+          if [ -n "$TICKERS" ]; then
+            python app.py --no-browser --tickers "$TICKERS" --timeframes "$TIMEFRAMES"
+          else
+            python app.py --no-browser
+          fi
         env:
           PYTHONUNBUFFERED: '1'
+          TICKERS: ${{ inputs.tickers }}
+          TIMEFRAMES: ${{ inputs.timeframes }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PORTFOLIO_SIZE_THB: ${{ secrets.PORTFOLIO_SIZE_THB }}
           MAX_POSITIONS: ${{ secrets.MAX_POSITIONS }}

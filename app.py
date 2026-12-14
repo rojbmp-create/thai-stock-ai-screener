@@ -1,6 +1,7 @@
 """Main entrypoint for the Thai Stock AI Screener dual-engine daily pipeline."""
 from __future__ import annotations
 import argparse
+import ast
 import logging
 import json
 import socket
@@ -13,7 +14,10 @@ from backtester import run_backtest
 from daily_trend_radar import get_radar_tickers, run_daily_trend_radar
 from news_fetcher import fetch_stock_news_bundle
 from notifier import notify_results
-from screener import download_latest_prices, evaluate_specific_tickers, screen_stocks
+from screener import (CUSTOM_TIMEFRAME_SPECS, compute_indicators, detect_candlestick_patterns,
+                      download_latest_prices, evaluate_specific_tickers, extract_zigzag_pivots,
+                      fetch_custom_timeframe_data, normalize_custom_ticker,
+                      render_custom_timeframe_chart, screen_stocks, estimate_wave_probabilities)
 from stock_list import ensure_stock_list, load_stock_symbols
 from decision_engine import evaluate_decision
 
@@ -77,10 +81,11 @@ def _update_ai_watchlist(watchlist: dict, top_stocks: list[dict]) -> None:
         tracked.add(ticker)
 
 
-def _refresh_watchlist_prices(watchlist: dict) -> dict:
+def _refresh_watchlist_prices(watchlist: dict, only_tickers: set[str] | None = None) -> dict:
     for key in ("manual", "ai_auto"):
         watchlist[key] = [x for x in watchlist.get(key, []) if isinstance(x, dict) and x.get("ticker")][:10]
-    symbols = [x["ticker"] for key in ("manual", "ai_auto") for x in watchlist[key]]
+    symbols = [x["ticker"] for key in ("manual", "ai_auto") for x in watchlist[key]
+               if only_tickers is None or str(x["ticker"]).upper() in only_tickers]
     prices = download_latest_prices(symbols)
     commission = 0.0034
     for key in ("manual", "ai_auto"):
@@ -100,6 +105,65 @@ def _refresh_watchlist_prices(watchlist: dict) -> dict:
             item["status"] = "🎯 Hit TP" if target and latest >= target else "🛑 Hit SL" if stop and latest <= stop else "⚠️ Near SL" if stop and latest <= stop * 1.03 else "🟢 Holding"
     WATCHLIST_PATH.write_text(json.dumps(watchlist, ensure_ascii=False, indent=2), encoding="utf-8")
     return watchlist
+
+
+def _read_previous_top10() -> list[dict]:
+    if not TOP10_CSV_PATH.exists():
+        return []
+    try:
+        rows = pd.read_csv(TOP10_CSV_PATH).sort_values("rank").to_dict("records")
+    except Exception as exc:
+        logger.warning("Could not preserve previous Top 10 report data: %s", exc)
+        return []
+    list_fields = {"zigzag_1w", "zigzag_1d", "decision_reasons", "false_breakout_warnings", "accumulation_reasons", "missing_data", "news_headlines", "matched_daily_trends"}
+    dict_fields = {"candlestick_patterns", "wave_probability_1w", "wave_probability_1d", "accumulation_components", "suggested_entry_zone"}
+    for row in rows:
+        for key in list_fields | dict_fields:
+            value = row.get(key)
+            if isinstance(value, str) and value.strip():
+                try:
+                    row[key] = ast.literal_eval(value)
+                except (ValueError, SyntaxError):
+                    pass
+    return rows
+
+
+def run_targeted_analysis(tickers: list[str], timeframes: list[str], open_browser: bool = False) -> None:
+    normalized_tickers = list(dict.fromkeys(normalize_custom_ticker(t) for t in tickers if t.strip()))
+    normalized_frames = list(dict.fromkeys(t.strip().lower() for t in timeframes if t.strip()))
+    if not normalized_tickers:
+        raise ValueError("Provide at least one ticker")
+    if not normalized_frames or any(tf not in CUSTOM_TIMEFRAME_SPECS for tf in normalized_frames):
+        raise ValueError(f"Choose timeframes from: {', '.join(CUSTOM_TIMEFRAME_SPECS)}")
+
+    results = []
+    for ticker in normalized_tickers:
+        for timeframe in normalized_frames:
+            logger.info("Targeted analysis: %s %s", ticker, timeframe)
+            raw = fetch_custom_timeframe_data(ticker, timeframe)
+            if raw.empty or len(raw) < 10:
+                logger.warning("Insufficient bars for %s %s", ticker, timeframe)
+                results.append({"ticker": ticker, "timeframe": timeframe, "bar_count": len(raw), "chart_path": ""})
+                continue
+            frame = compute_indicators(raw)
+            pivots = extract_zigzag_pivots(frame, 5.0 if timeframe == "1wk" else 3.0)
+            patterns = detect_candlestick_patterns(frame)
+            probs = estimate_wave_probabilities(frame, 5.0 if timeframe == "1wk" else 3.0)
+            chart = render_custom_timeframe_chart(ticker, timeframe, frame)
+            close = float(frame.Close.iloc[-1])
+            prev = float(frame.Close.iloc[-2]) if len(frame) > 1 else close
+            labels = ["0", "W1", "W2", "W3", "W4", "W5"][-len(pivots):] if len(pivots) >= 5 else ["0", "A", "B", "C"][-len(pivots):]
+            summary = " → ".join(f"{label} {pivot['price']:.2f}" for label, pivot in zip(labels, pivots[-len(labels):])) or "ข้อมูล pivot ไม่พอ"
+            results.append({"ticker": ticker, "timeframe": timeframe, "latest_close": round(close, 2),
+                            "change_pct": round((close / prev - 1) * 100, 2) if prev else 0,
+                            "bar_count": len(frame), "candlestick_patterns": patterns,
+                            "wave_probability": probs, "pivot_summary": summary, "chart_path": str(chart)})
+
+    watchlist = _load_watchlist()
+    watchlist = _refresh_watchlist_prices(watchlist, set(normalized_tickers))
+    report = notify_results(_read_previous_top10(), total_screened=0, open_browser=open_browser,
+                            watchlist=watchlist, targeted_analysis=results)
+    logger.info("Targeted analysis complete. Report: %s", report)
 
 
 def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) -> None:
@@ -187,6 +251,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--backtest", action="store_true", help="Run historical backtest instead of daily screening")
     parser.add_argument("--refresh-stocks", action="store_true", help="Force refresh SET/mai stock-list cache")
     parser.add_argument("--no-browser", action="store_true", help="Generate report without opening browser")
+    parser.add_argument("--tickers", help="Comma-separated tickers, e.g. ITC,PRM")
+    parser.add_argument("--timeframes", default="15m,1h,1d", help="Comma-separated timeframes: 15m,30m,1h,4h,1d,1wk")
     return parser.parse_args()
 
 
@@ -198,7 +264,9 @@ def main() -> int:
         logger.error("No internet connectivity detected")
         return 1
     try:
-        if args.backtest:
+        if args.tickers:
+            run_targeted_analysis(args.tickers.split(","), args.timeframes.split(","), open_browser=not args.no_browser)
+        elif args.backtest:
             ensure_stock_list(force_refresh=args.refresh_stocks)
             run_backtest()
         else:
