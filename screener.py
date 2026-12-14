@@ -345,61 +345,87 @@ def extract_zigzag_pivots(df: pd.DataFrame, threshold_pct: float) -> list[dict[s
     pivots: list[dict[str, Any]] = []
     direction = 0
     start_high_i = start_low_i = 0
-    start_high = start_low = float(df.Close.iloc[0])
+    start_high, start_low = float(df.High.iloc[0]), float(df.Low.iloc[0])
     extreme_i = 0
     extreme = start_high
     threshold = threshold_pct / 100.0
     for i in range(1, len(df)):
         price = float(df.Close.iloc[i])
         if direction == 0:
-            if price > start_high:
-                start_high_i, start_high = i, price
-            if price < start_low:
-                start_low_i, start_low = i, price
+            if float(df.High.iloc[i]) > start_high:
+                start_high_i, start_high = i, float(df.High.iloc[i])
+            if float(df.Low.iloc[i]) < start_low:
+                start_low_i, start_low = i, float(df.Low.iloc[i])
             if price >= start_low * (1 + threshold):
-                pivots.append({"type": "low", "date": df.index[start_low_i].strftime("%Y-%m-%d"), "price": round(start_low, 4)})
-                direction, extreme_i, extreme = 1, i, price
+                pivots.append({"type": "low", "date": df.index[start_low_i].strftime("%Y-%m-%d"), "timestamp": df.index[start_low_i].isoformat(), "index": start_low_i, "price": round(start_low, 4)})
+                direction, extreme_i, extreme = 1, i, float(df.High.iloc[i])
             elif price <= start_high * (1 - threshold):
-                pivots.append({"type": "high", "date": df.index[start_high_i].strftime("%Y-%m-%d"), "price": round(start_high, 4)})
-                direction, extreme_i, extreme = -1, i, price
+                pivots.append({"type": "high", "date": df.index[start_high_i].strftime("%Y-%m-%d"), "timestamp": df.index[start_high_i].isoformat(), "index": start_high_i, "price": round(start_high, 4)})
+                direction, extreme_i, extreme = -1, i, float(df.Low.iloc[i])
         elif direction == 1:
-            if price >= extreme:
-                extreme_i, extreme = i, price
+            if float(df.High.iloc[i]) >= extreme:
+                extreme_i, extreme = i, float(df.High.iloc[i])
             elif price <= extreme * (1 - threshold):
-                pivots.append({"type": "high", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "price": round(extreme, 4)})
-                direction, extreme_i, extreme = -1, i, price
+                pivots.append({"type": "high", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "timestamp": df.index[extreme_i].isoformat(), "index": extreme_i, "price": round(extreme, 4)})
+                direction, extreme_i, extreme = -1, i, float(df.Low.iloc[i])
         else:
-            if price <= extreme:
-                extreme_i, extreme = i, price
+            if float(df.Low.iloc[i]) <= extreme:
+                extreme_i, extreme = i, float(df.Low.iloc[i])
             elif price >= extreme * (1 + threshold):
-                pivots.append({"type": "low", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "price": round(extreme, 4)})
-                direction, extreme_i, extreme = 1, i, price
-    if not pivots or pivots[-1]["date"] != df.index[extreme_i].strftime("%Y-%m-%d"):
-        pivots.append({"type": "high" if direction >= 0 else "low", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "price": round(extreme, 4)})
+                pivots.append({"type": "low", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "timestamp": df.index[extreme_i].isoformat(), "index": extreme_i, "price": round(extreme, 4)})
+                direction, extreme_i, extreme = 1, i, float(df.High.iloc[i])
+    if not pivots or pivots[-1]["timestamp"] != df.index[extreme_i].isoformat():
+        pivots.append({"type": "high" if direction >= 0 else "low", "date": df.index[extreme_i].strftime("%Y-%m-%d"), "timestamp": df.index[extreme_i].isoformat(), "index": extreme_i, "price": round(extreme, 4)})
     return pivots
 
 
-def detect_candlestick_patterns(df: pd.DataFrame) -> dict[str, list[str]]:
+def detect_candlestick_patterns(df: pd.DataFrame) -> dict[str, Any]:
+    """Strict bullish reversal geometry gated by swing-low/pullback context."""
+    result: dict[str, Any] = {"bullish": [], "bearish": [], "context": False,
+                              "context_reason": "insufficient_history", "marker": None,
+                              "bar_index": len(df) - 1 if len(df) else None}
     if len(df) < 3:
-        return {"bullish": [], "bearish": []}
+        return result
     a, b, c = (df.iloc[-3], df.iloc[-2], df.iloc[-1])
     body = abs(float(c.Close) - float(c.Open)); rng = max(float(c.High) - float(c.Low), 1e-9)
     lower = min(float(c.Open), float(c.Close)) - float(c.Low)
     upper = float(c.High) - max(float(c.Open), float(c.Close))
     prev_body = abs(float(b.Close) - float(b.Open))
-    bullish, bearish = [], []
-    if c.Close > c.Open and b.Close < b.Open and c.Open <= b.Close and c.Close >= b.Open: bullish.append("Bullish_Engulfing")
-    if lower >= 2 * max(body, 1e-9) and upper <= rng * .25 and c.Close >= c.Open: bullish.append("Hammer")
-    if a.Close < a.Open and prev_body <= abs(float(a.Close)-float(a.Open))*.5 and c.Close > c.Open and c.Close > (float(a.Open)+float(a.Close))/2: bullish.append("Morning_Star")
-    if b.Close < b.Open and c.Close > c.Open and c.Open < b.Close and c.Close > (float(b.Open)+float(b.Close))/2: bullish.append("Piercing_Line")
-    near_20d_high = float(c.High) >= float(df.High.tail(20).max()) * .97
-    if upper > rng*.6 and c.Close <= c.Open:
-        if body <= rng*.1 and near_20d_high: bearish.append("Doji_At_Top")
-        elif near_20d_high: bearish.append("Shooting_Star")
-    if c.Close < c.Open and b.Close > b.Open and c.Open >= b.Close and c.Close <= b.Open: bearish.append("Bearish_Engulfing")
-    if a.Close > a.Open and prev_body <= abs(float(a.Close)-float(a.Open))*.5 and c.Close < c.Open and c.Close < (float(a.Open)+float(a.Close))/2: bearish.append("Evening_Star")
-    if body <= rng*.1 and lower >= rng*.6 and upper <= rng*.1: bullish.append("Dragonfly_Doji")
-    return {"bullish": bullish, "bearish": bearish}
+    tr = pd.concat([df.High - df.Low, (df.High - df.Close.shift()).abs(), (df.Low - df.Close.shift()).abs()], axis=1).max(axis=1)
+    atr = float(c.get("ATR14", np.nan)) if pd.notna(c.get("ATR14", np.nan)) else float(tr.tail(14).mean())
+    recent = df.tail(10)
+    midpoint = (float(recent.High.max()) + float(recent.Low.min())) / 2
+    ema20 = float(c.get("EMA20", np.nan)) if pd.notna(c.get("EMA20", np.nan)) else float(df.Close.ewm(span=20, adjust=False).mean().iloc[-1])
+    low10 = float(recent.Low.min())
+    near_low = float(c.Close) <= midpoint or float(c.Close) <= ema20 or float(c.Close) <= low10 * 1.015
+    prior_down = sum(float(df.Close.iloc[-i]) < float(df.Close.iloc[-i - 1]) for i in (2, 3) if len(df) > i + 1) >= 2
+    context = bool(near_low or prior_down)
+    at_recent_high = len(df) >= 20 and float(c.High) >= float(df.High.iloc[-20:-1].max()) * .97
+    result.update({"context": context, "context_reason": "swing_low_or_pullback" if near_low else "two_prior_down_bars" if prior_down else "no_pullback_context"})
+    bullish: list[str] = []
+    if context and not at_recent_high:
+        if c.Close > c.Open and b.Close < b.Open and c.Open <= b.Close and c.Close >= b.Open and body >= 1.2 * max(prev_body, 1e-9):
+            bullish.append("Bullish_Engulfing")
+        if c.Close >= c.Open and lower >= 2.0 * max(body, 1e-9) and upper <= .3 * max(body, 1e-9) and rng > .8 * max(atr, 1e-9):
+            bullish.append("Hammer")
+        first_body = abs(float(a.Close) - float(a.Open))
+        if (a.Close < a.Open and prev_body <= .3 * max(first_body, 1e-9)
+                and c.Close > c.Open and body >= .6 * max(first_body, 1e-9)
+                and c.Close > (float(a.Open) + float(a.Close)) / 2):
+            bullish.append("Morning_Star")
+        if body <= .1 * rng and lower >= .6 * rng and upper <= .1 * rng and rng > .8 * max(atr, 1e-9):
+            bullish.append("Dragonfly_Doji")
+    volume_ma = float(df.Volume.iloc[-21:-1].mean()) if len(df) >= 21 else 0.0
+    breakout = (len(df) >= 11 and float(c.Close) > float(df.High.iloc[-11:-1].max())
+                and volume_ma > 0 and float(c.Volume) >= 1.5 * volume_ma)
+    if breakout:
+        result["bullish"], result["marker"] = ["Breakout"], "▲ Breakout"
+    elif bullish:
+        result["bullish"] = bullish
+        result["marker"] = "▲ " + bullish[0].replace("Bullish_", "").replace("_", " ")
+    if c.Close < c.Open and b.Close > b.Open and c.Open >= b.Close and c.Close <= b.Open:
+        result["bearish"] = ["Bearish_Engulfing"]
+    return result
 
 
 def estimate_wave_probabilities(df: pd.DataFrame, threshold_pct: float = 3.0) -> dict[str, Any]:
@@ -426,7 +452,8 @@ def estimate_wave_probabilities(df: pd.DataFrame, threshold_pct: float = 3.0) ->
     uptrend = close > ema200 or ema50 > ema200
     bullish_alignment = ema10 > ema20 > ema50
     accel = (16 if uptrend else 0) + (12 if bullish_alignment else 0) + min(max(ret20, 0), 12) * 1.4
-    correction = (20 if uptrend else 0) + (16 if -12 <= pullback <= -3 else 0) + (12 if patterns["bullish"] else 0)
+    has_bullish_reversal = bool(patterns["bullish"] and patterns["bullish"] != ["Breakout"])
+    correction = (20 if uptrend else 0) + (16 if -12 <= pullback <= -3 else 0) + (12 if has_bullish_reversal else 0)
     exhaustion = max(ret6 - 15, 0) * 1.1 + max(ret20 - 8, 0) * .8 + (18 if patterns["bearish"] else 0) + (12 if pullback <= -8 else 0)
     if len(highs) >= 2 and highs[-1] > highs[-2] and len(lows) >= 2 and lows[-1] > lows[-2]: accel += 12
     if pivots and pivots[-1]["type"] == "low" and uptrend: correction += 8
@@ -450,113 +477,293 @@ def _zigzag_addplot(df: pd.DataFrame, pivots: list[dict[str, Any]]):
     return mpf.make_addplot(series, color="magenta", width=1.2, linestyle="dashed", marker="o", markersize=20)
 
 
-def _wave_labels(pivots: list[dict[str, Any]]) -> list[str]:
-    """Assign readable heuristic Elliott labels to the latest six alternating pivots."""
+def analyze_wave_state(frame: pd.DataFrame, threshold_pct: float = 3.0,
+                      pivots: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Anchor at the major low and validate the classical impulse constraints."""
+    pivots = pivots if pivots is not None else extract_zigzag_pivots(frame, threshold_pct)
+    state: dict[str, Any] = {"current_wave": "Wave count unclear", "summary": "ยังไม่พบโครงสร้างคลื่นที่ยืนยันได้",
+                             "pivots": [], "target_fib": None, "invalidation": None,
+                             "valid_impulse": False, "active_w3": False,
+                             "corrective_phase": False, "new_cycle_setup": False,
+                             "target_fib_100": None, "target_fib_1618": None}
+    if frame.empty or not pivots:
+        return state
+    confirmed = pivots[:-1] if pivots and pivots[-1].get("index") == len(frame) - 1 else pivots
+    lookback = min(len(frame), 156 if threshold_pct >= 5 else 126)
+    cutoff = frame.index[-lookback].strftime("%Y-%m-%d")
+    eligible = [(i, p) for i, p in enumerate(confirmed) if p["date"] >= cutoff]
+    lows = [(i, p) for i, p in eligible if p["type"] == "low"
+            and any(q["type"] == "high" for j, q in eligible if j > i)]
+    if not lows:
+        return state
+    major_i, major = min(lows, key=lambda pair: float(pair[1]["price"]))
+    sequence = [p for _, p in eligible if _ >= major_i]
+    labels = ["0"]
+    selected = [sequence[0]]
+    expected = ["high", "low", "high", "low", "high"]
+    for kind, pivot in zip(expected, sequence[1:]):
+        if pivot["type"] != kind:
+            break
+        selected.append(pivot)
+    values = [float(p["price"]) for p in selected]
+    if len(selected) >= 3:
+        w0, w1, w2 = values[:3]
+        base_valid = w1 > w0 and w2 > w0 and w2 < w1
+    else:
+        base_valid = False
+    valid_full = False
+    if len(selected) >= 6:
+        w0, w1, w2, w3, w4, w5 = values[:6]
+        wave1, wave3, wave5 = w1 - w0, w3 - w2, w5 - w4
+        valid_full = (w2 > w0 and w3 > w2 and w4 > w1 and w5 > w4
+                      and wave3 >= min(wave1, wave5))
+        if valid_full:
+            labels = ["0", "W1", "W2", "W3", "W4", "W5"]
+            selected = selected[:6]
+            state["valid_impulse"] = True
+            state["current_wave"] = "W5 Complete"
+    if not valid_full and base_valid:
+        current = float(frame.Close.iloc[-1])
+        prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else current
+        rising_from_wave2 = current > w2 and current >= prior and (current > float(frame.Close.iloc[-3]) if len(frame) >= 3 else True)
+        if rising_from_wave2:
+            labels = ["0", "W1", "W2"]
+            selected = selected[:3]
+            state["current_wave"] = "W3 (Active)"
+            state["active_w3"] = True
+            selected = selected + [{"type": "high", "date": frame.index[-1].strftime("%Y-%m-%d"),
+                                    "timestamp": frame.index[-1].isoformat(), "index": len(frame)-1,
+                                    "price": round(current, 4), "active": True}]
+            labels = labels + ["W3 (Active)"]
+        else:
+            labels = ["0", "W1", "W2"]
+            selected = selected[:3]
+            state["current_wave"] = "Wave count incomplete; base 0-W1-W2 only"
+    elif not valid_full:
+        labels, selected = ["0"], [major]
+        state["current_wave"] = "Invalid impulse; Wave 0 only"
+    state_pivots = []
+    for label, pivot in zip(labels, selected):
+        state_pivots.append({**pivot, "label": label})
+    state["pivots"] = state_pivots
+    if state["active_w3"]:
+        target100 = w2 + (w1 - w0)
+        target = w2 + 1.618 * (w1 - w0)
+        atr = float(frame.ATR14.iloc[-1]) if "ATR14" in frame and pd.notna(frame.ATR14.iloc[-1]) else 0.0
+        state["target_fib"] = round(target, 2)
+        state["target_fib_100"] = round(target100, 2)
+        state["target_fib_1618"] = round(target, 2)
+        state["invalidation"] = round(max(0.01, w2 - .25 * atr), 2)
+        state["target_method"] = "Wave 3 1.618 extension"
+        state["summary"] = "0 → W1 → W2 → W3 (Active)"
+    elif state["valid_impulse"]:
+        target100 = values[2] + (values[1] - values[0])
+        target1618 = values[2] + 1.618 * (values[1] - values[0])
+        atr = float(frame.ATR14.iloc[-1]) if "ATR14" in frame and pd.notna(frame.ATR14.iloc[-1]) else values[2] * .02
+        state["target_fib_100"] = round(target100, 2)
+        state["target_fib_1618"] = round(target1618, 2)
+        state["target_fib"] = round(target1618, 2)
+        state["invalidation"] = round(max(.01, values[2] - .25 * atr), 2)
+        state["target_method"] = "Wave 1 length projected from Wave 2 (100% / 161.8%)"
+        tail = sequence[6:]
+        correction = []
+        for kind, pivot in zip(["low", "high", "low"], tail):
+            if pivot["type"] != kind:
+                break
+            correction.append(pivot)
+        if correction and float(correction[0]["price"]) >= values[5]:
+            correction = []
+        if len(correction) >= 2:
+            a_price, b_price = float(correction[0]["price"]), float(correction[1]["price"])
+            if not a_price < b_price < values[5]:
+                correction = []
+        if correction:
+            state["corrective_phase"] = True
+            phase = ["A", "B", "C"][len(correction) - 1]
+            state["cycle_phase"] = phase
+            state["current_wave"] = f"Corrective Phase {phase}"
+            correction_labels = ["A", "B", "C"][:len(correction)]
+            state_pivots.extend({**pivot, "label": label} for label, pivot in zip(correction_labels, correction))
+            if len(correction) == 3:
+                a, b, c = (float(p["price"]) for p in correction)
+                support = max(values[0], values[2])
+                correction_shape = values[5] > b > a and c < b
+                c_idx = int(correction[-1].get("index", -999))
+                reversal = detect_candlestick_patterns(frame)
+                if correction_shape and c > support and len(frame) - 1 - c_idx <= 6 and reversal.get("marker"):
+                    state["current_wave"] = "New Cycle Reversal Setup"
+                    state["new_cycle_setup"] = True
+                    state["reversal_at_c"] = True
+                    state["cycle_phase"] = "C complete"
+                    state["target_fib_100"] = round(c + values[1] - values[0], 2)
+                    state["target_fib_1618"] = round(c + 1.618 * (values[1] - values[0]), 2)
+                    state["target_fib"] = state["target_fib_1618"]
+                    atr = float(frame.ATR14.iloc[-1]) if "ATR14" in frame and pd.notna(frame.ATR14.iloc[-1]) else c * .02
+                    state["invalidation"] = round(max(.01, c - .25 * atr), 2)
+                else:
+                    state["current_wave"] = "Corrective Phase C"
+                    state["c_support_holds"] = bool(c > support)
+            elif len(correction) == 2:
+                close = float(frame.Close.iloc[-1])
+                prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else close
+                prior3 = float(frame.Close.iloc[-3]) if len(frame) > 2 else prior
+                if close < prior and close < prior3:
+                    state["current_wave"] = "Corrective Phase C (Active)"
+                    state["cycle_phase"] = "C active"
+            state["summary"] = "0 → W1 → W2 → W3 → W4 → W5 → " + " → ".join(correction_labels)
+            state["summary"] += " (จบคลื่น C / เตรียมขึ้นรอบใหม่)" if state["new_cycle_setup"] else " (พักฐาน A-B-C — รอย่อจบ C)"
+        else:
+            state["current_wave"] = "W5 Complete"
+            state["summary"] = "0 → W1 → W2 → W3 → W4 → W5 (Impulse validated)"
+    else:
+        state["summary"] = " → ".join(str(p["label"]) for p in state_pivots)
+    state["target"] = state["target_fib"]
+    if state["target_fib"] is None or state["invalidation"] is None:
+        close = float(frame.Close.iloc[-1])
+        atr = float(frame.ATR14.iloc[-1]) if "ATR14" in frame and pd.notna(frame.ATR14.iloc[-1]) else max(close * .03, .01)
+        prior_lows = [float(p["price"]) for _, p in eligible if p["type"] == "low"]
+        prior_highs = [float(p["price"]) for _, p in eligible if p["type"] == "high"]
+        if state["target_fib"] is None:
+            state["target_fib"] = round(prior_lows[-1] + 1.618 * abs(prior_highs[-1] - prior_lows[-1]), 2) if prior_lows and prior_highs else round(close + 1.618 * atr, 2)
+            state["target_method"] = "1.618 swing projection fallback"
+        if state["invalidation"] is None:
+            state["invalidation"] = round(max(.01, (prior_lows[-1] if prior_lows else close - atr) - .25 * atr), 2)
+    state["target"] = state["target_fib"]
+    return state
+
+
+def _wave_labels(pivots: list[dict[str, Any]], wave_state: dict[str, Any] | None = None) -> list[str]:
+    """Return only labels validated by the supplied Elliott wave state."""
     labels = [""] * len(pivots)
-    if not pivots:
-        return labels
-    start = max(0, len(pivots) - 6)
-    recent = pivots[start:]
-    if len(recent) >= 2 and recent[0].get("type") == recent[-1].get("type"):
-        start += 1
-        recent = pivots[start:]
-    tags = ["0", "W1", "W2", "W3", "W4", "W5"] if len(recent) >= 5 else ["0", "A", "B", "C"]
-    tags = tags[-len(recent):]
-    for offset, tag in enumerate(tags):
-        labels[start + offset] = tag
+    if wave_state:
+        by_key = {(p.get("timestamp") or p.get("date"), float(p["price"])): p.get("label", "") for p in wave_state.get("pivots", [])}
+        for idx, pivot in enumerate(pivots):
+            labels[idx] = by_key.get((pivot.get("timestamp") or pivot.get("date"), float(pivot["price"])), "")
     return labels
 
 
+def detect_reversal_summary(frame: pd.DataFrame, wave_state: dict[str, Any] | None = None,
+                            max_lookback: int = 60, min_spacing: int = 6) -> list[dict[str, Any]]:
+    """Select at most two spaced markers: strongest turn near W2/swing low and latest valid signal."""
+    candidates = []
+    begin = max(2, len(frame) - max_lookback)
+    strengths = {"Morning_Star": 4, "Bullish_Engulfing": 3, "Hammer": 2, "Dragonfly_Doji": 1, "Breakout": 2}
+    for idx in range(begin, len(frame)):
+        detected = detect_candlestick_patterns(frame.iloc[:idx + 1])
+        marker = detected.get("marker")
+        if not marker:
+            continue
+        pattern = detected.get("bullish", [""])[0]
+        candidates.append({"index": idx, "timestamp": frame.index[idx].isoformat(), "date": frame.index[idx].strftime("%Y-%m-%d"),
+                           "pattern": pattern, "label": marker, "price": float(frame.Low.iloc[idx]),
+                           "strength": strengths.get(pattern, 0), "context": detected.get("context_reason")})
+    if not candidates:
+        return []
+    state = wave_state or analyze_wave_state(frame)
+    correction_c = next((p for p in reversed(state.get("pivots", [])) if p.get("label") == "C"), None)
+    w2 = next((p for p in state.get("pivots", []) if p.get("label") == "W2"), None)
+    turn = correction_c or w2 or next((p for p in reversed(state.get("pivots", [])) if p.get("type") == "low"), None)
+    turn_index = turn.get("index") if turn else None
+    near_turn = [p for p in candidates if turn_index is not None and abs(p["index"] - turn_index) <= 6]
+    turn = max(near_turn, key=lambda p: (p["strength"], -abs(p["index"] - turn_index))) if near_turn else None
+    latest = candidates[-1] if candidates[-1]["index"] == len(frame) - 1 else None
+    chosen = []
+    if turn:
+        chosen.append(turn)
+    if latest and (not chosen or latest["index"] - chosen[0]["index"] >= min_spacing):
+        chosen.append(latest)
+    elif latest and not chosen:
+        chosen.append(latest)
+    return chosen[:2]
+
 def _draw_chart_annotations(ax, frame: pd.DataFrame, pivots: list[dict[str, Any]],
-                            threshold: float, target_price: float | None = None,
-                            invalidation_price: float | None = None) -> None:
-    """Draw wave pivot labels, optional risk levels, and bullish reversal markers."""
-    visible_start = frame.index[0]
-    labels = _wave_labels(pivots)
-    index_by_day = {pd.Timestamp(ts).strftime("%Y-%m-%d"): ts for ts in frame.index}
-    visible_pivots = []
+                            threshold: float, wave_state: dict[str, Any] | None = None,
+                            reversal_summary: list[dict[str, Any]] | None = None) -> None:
+    """Draw only rule-validated wave labels and the shared reversal markers."""
+    wave_state = wave_state or analyze_wave_state(frame, threshold, pivots)
+    reversal_summary = reversal_summary if reversal_summary is not None else detect_reversal_summary(frame, wave_state)
+    labels = _wave_labels(pivots, wave_state)
+    visible_pivots: list[tuple[pd.Timestamp, float]] = []
+    labelled_locations = []
+    for pivot, label in zip(pivots, labels):
+        if label:
+            p_ts = pd.Timestamp(pivot["timestamp"]) if pivot.get("timestamp") else None
+            if p_ts in frame.index:
+                labelled_locations.append((int(frame.index.get_loc(p_ts)), float(pivot["price"]), label))
     y_span = max(float(frame.High.max() - frame.Low.min()), float(frame.Close.mean()) * .05, .01)
     for pivot, label in zip(pivots, labels):
-        ts = index_by_day.get(pivot["date"])
-        if ts is None or ts < visible_start:
+        raw_ts = pivot.get("timestamp")
+        ts = pd.Timestamp(raw_ts) if raw_ts else next((t for t in frame.index if t.strftime("%Y-%m-%d") == pivot["date"]), None)
+        if ts is None or ts not in frame.index:
             continue
         price = float(pivot["price"])
         visible_pivots.append((ts, price))
         if not label:
             continue
         is_high = pivot["type"] == "high"
-        ax.annotate(
-            f"{label}\n{price:.2f}", (int(frame.index.get_loc(ts)), price),
-            xytext=(0, 13 if is_high else -17), textcoords="offset points",
-            ha="center", va="bottom" if is_high else "top", fontsize=7,
-            fontweight="bold", color="white",
-            bbox={"boxstyle": "round,pad=0.25", "fc": "#7a1fa2", "ec": "white", "lw": .6, "alpha": .96},
-            arrowprops={"arrowstyle": "-", "color": "#7a1fa2", "lw": .7},
-            annotation_clip=False, zorder=8,
-        )
-    # Until the AI trade plan is available, display heuristic Fibonacci levels
-    # from the latest swing impulse and its correction low.
-    recent = [(p["type"], float(p["price"])) for p in pivots[-5:]]
-    if len(recent) >= 3:
-        lows = [price for kind, price in recent if kind == "low"]
-        highs = [price for kind, price in recent if kind == "high"]
-        if target_price is None and len(lows) >= 2 and highs:
-            target_price = lows[-1] + abs(highs[-1] - lows[-2]) * 1.618
-        if invalidation_price is None and lows:
-            invalidation_price = lows[-1]
-    latest_reversals: list[tuple[pd.Timestamp, str, float]] = []
-    # Show pattern labels on bars within the recent 20-bar window; pattern tests use
-    # the same 3-candle rules as the screener and only annotate confirmed bars.
-    begin = max(2, len(frame) - 20)
-    for idx in range(begin, len(frame)):
-        found = detect_candlestick_patterns(frame.iloc[idx - 2:idx + 1])["bullish"]
-        if not found:
+        x_index = int(frame.index.get_loc(ts))
+        colliding = [q for q in labelled_locations if q[2] != label and abs(q[0] - x_index) <= 8 and abs(q[1] - price) <= y_span * .06]
+        xoffset = (-32 if sum(q[0] < x_index for q in colliding) % 2 == 0 else 32) if colliding else 0
+        ax.annotate(f"{label}\n{price:.2f}", (int(frame.index.get_loc(ts)), price),
+                    xytext=(xoffset, 13 if is_high else -17), textcoords="offset points",
+                    ha="center", va="bottom" if is_high else "top", fontsize=7,
+                    fontweight="bold", color="white",
+                    bbox={"boxstyle":"round,pad=0.25","fc":"#7a1fa2","ec":"white","lw":.6,"alpha":.96},
+                    arrowprops={"arrowstyle":"-","color":"#7a1fa2","lw":.7}, annotation_clip=False, zorder=8)
+    if wave_state.get("active_w3"):
+        current = float(frame.Close.iloc[-1])
+        ax.annotate(f"W3 (Active)\n{current:.2f}", (len(frame) - 1, current), xytext=(0, 16),
+                    textcoords="offset points", ha="center", va="bottom", fontsize=7,
+                    fontweight="bold", color="white",
+                    bbox={"boxstyle":"round,pad=0.25","fc":"#0b7a53","ec":"white","lw":.6},
+                    arrowprops={"arrowstyle":"-","color":"#0b7a53","lw":.7}, annotation_clip=False, zorder=9)
+    for marker in reversal_summary[:2]:
+        idx = int(marker["index"])
+        if idx < 0 or idx >= len(frame):
             continue
-        row = frame.iloc[idx]
+        price = float(marker["price"])
         ts = frame.index[idx]
-        near_swing_low = any(t <= ts and abs(price - float(row.Low)) <= y_span * .07 for t, price in visible_pivots)
-        if near_swing_low or idx >= len(frame) - 5:
-            display = found[0].replace("Bullish_", "").replace("_", " ")
-            latest_reversals.append((ts, display, float(row.Low)))
-    compact_reversals: list[tuple[pd.Timestamp, str, float]] = []
-    for candidate in latest_reversals:
-        if compact_reversals and frame.index.get_loc(candidate[0]) - frame.index.get_loc(compact_reversals[-1][0]) <= 3:
-            compact_reversals[-1] = candidate
-        else:
-            compact_reversals.append(candidate)
-    for ts, name, low in compact_reversals:
-        ax.annotate(f"▲ {name}", (int(frame.index.get_loc(ts)), low),
-                    xytext=(0, -25), textcoords="offset points", ha="center",
-                    fontsize=7, color="#064d32", fontweight="bold",
-                    bbox={"boxstyle": "round,pad=0.25", "fc": "#9ef0c5", "ec": "#087e4b", "lw": .6},
-                    arrowprops={"arrowstyle": "-|>", "color": "#087e4b", "lw": .8},
-                    annotation_clip=False, zorder=9)
-    for level, text, color in ((target_price, "Target", "#008f68"),
-                               (invalidation_price, "SL / Invalidation", "#dc3545")):
+        level_nearby = any(abs(price - float(level or 0)) / max(price, .01) < .015 for level in (wave_state.get("invalidation"), wave_state.get("target_fib")))
+        label_y = float(frame.High.iloc[idx]) if level_nearby else price
+        offset = 22 if level_nearby else -25
+        w2 = next((p for p in wave_state.get("pivots", []) if p.get("label") == "W2"), None)
+        w2ts = pd.Timestamp(w2["timestamp"]) if w2 and w2.get("timestamp") else None
+        w2idx = int(frame.index.get_loc(w2ts)) if w2ts in frame.index else None
+        xoffset = 38 if w2idx is not None and abs(idx - w2idx) < 6 else -55 if idx >= len(frame) - 8 else 0
+        ax.annotate(marker["label"], (idx, label_y), xytext=(xoffset, offset), textcoords="offset points",
+                    ha="center", va="bottom" if offset > 0 else "top", fontsize=7,
+                    color="#064d32", fontweight="bold",
+                    bbox={"boxstyle":"round,pad=0.25","fc":"#9ef0c5","ec":"#087e4b","lw":.6},
+                    arrowprops={"arrowstyle":"-|>","color":"#087e4b","lw":.8}, annotation_clip=False, zorder=10)
+    for level, text, color in ((wave_state.get("target_fib"), "Target", "#008f68"),
+                               (wave_state.get("invalidation"), "SL / Invalidation", "#dc3545")):
         if level is not None and np.isfinite(level) and level > 0:
             ax.axhline(float(level), color=color, linestyle="--", linewidth=1.0, alpha=.9)
             ax.text(.995, float(level), f" {text} {float(level):.2f}", transform=ax.get_yaxis_transform(),
                     ha="right", va="bottom", fontsize=7, color=color,
-                    bbox={"boxstyle": "round,pad=0.2", "fc": "white", "ec": color, "alpha": .9})
-
+                    bbox={"boxstyle":"round,pad=0.2","fc":"white","ec":color,"alpha":.9})
 
 def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Path,
                                      label: str, threshold: float, emas: list[str],
                                      target_price: float | None = None,
                                      invalidation_price: float | None = None,
-                                     tail_bars: int | None = None) -> None:
+                                     tail_bars: int | None = None,
+                                     wave_state: dict[str, Any] | None = None,
+                                     reversal_summary: list[dict[str, Any]] | None = None) -> None:
     import matplotlib.pyplot as plt
 
     plot_df = frame.tail(tail_bars or (156 if label == "1W" else CHART_DAYS)).copy()
     pivots = extract_zigzag_pivots(frame, threshold)
+    wave_state = wave_state or analyze_wave_state(frame, threshold, pivots)
+    reversal_summary = reversal_summary if reversal_summary is not None else detect_reversal_summary(frame, wave_state)
     adds = [mpf.make_addplot(plot_df[col], color=color, width=1)
             for col, color in zip(emas, ["blue", "orange", "green", "purple"])
             if col in plot_df and plot_df[col].notna().any()]
     zigzag = pd.Series(np.nan, index=plot_df.index, dtype=float)
     visible = []
     for pivot in pivots:
-        ts = next((i for i in plot_df.index if i.strftime("%Y-%m-%d") == pivot["date"]), None)
-        if ts is not None:
+        ts = pd.Timestamp(pivot["timestamp"]) if pivot.get("timestamp") else next((i for i in plot_df.index if i.strftime("%Y-%m-%d") == pivot["date"]), None)
+        if ts is not None and ts in plot_df.index:
             visible.append((ts, float(pivot["price"])))
     for (start_ts, start_price), (end_ts, end_price) in zip(visible, visible[1:]):
         segment = plot_df.index[(plot_df.index >= start_ts) & (plot_df.index <= end_ts)]
@@ -570,16 +777,18 @@ def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Pat
                          title=f"{symbol} — {label} Elliott Wave & Reversal Candles",
                          ylabel="THB", figsize=(13, 7), returnfig=True, tight_layout=True)
     ax = axes[0]
-    recent = [(p["type"], float(p["price"])) for p in pivots[-5:]]
-    if len(recent) >= 3:
-        lows = [price for kind, price in recent if kind == "low"]
-        highs = [price for kind, price in recent if kind == "high"]
-        if target_price is None and len(lows) >= 2 and highs:
-            target_price = lows[-1] + abs(highs[-1] - lows[-2]) * 1.618
-        if invalidation_price is None and lows:
-            invalidation_price = lows[-1]
-    _draw_chart_annotations(ax, plot_df, pivots, threshold, target_price, invalidation_price)
-    levels = [float(x) for x in (target_price, invalidation_price) if x is not None and np.isfinite(x) and x > 0]
+    wave_state = dict(wave_state)
+    if target_price is not None:
+        wave_state["target_fib"] = target_price
+    if invalidation_price is not None:
+        wave_state["invalidation"] = invalidation_price
+    plot_reversals = []
+    for marker in reversal_summary or []:
+        ts = pd.Timestamp(marker.get("timestamp"))
+        if ts in plot_df.index:
+            plot_reversals.append({**marker, "index": int(plot_df.index.get_loc(ts))})
+    _draw_chart_annotations(ax, plot_df, pivots, threshold, wave_state, plot_reversals)
+    levels = [float(x) for x in (wave_state.get("target_fib"), wave_state.get("invalidation")) if x is not None and np.isfinite(x) and x > 0]
     ymin, ymax = float(plot_df.Low.min()), float(plot_df.High.max())
     if levels:
         ymin, ymax = min(ymin, *levels), max(ymax, *levels)
@@ -589,14 +798,19 @@ def _render_candles_with_annotations(symbol: str, frame: pd.DataFrame, path: Pat
     plt.close(fig)
 
 
-def render_multi_charts(symbol: str, daily: pd.DataFrame, weekly: pd.DataFrame, output_dir: Path = CHARTS_DIR) -> tuple[Path, Path]:
+def render_multi_charts(symbol: str, daily: pd.DataFrame, weekly: pd.DataFrame, output_dir: Path = CHARTS_DIR,
+                        wave_states: dict[str, dict[str, Any]] | None = None,
+                        reversal_summaries: dict[str, list[dict[str, Any]]] | None = None) -> tuple[Path, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = output_dir / f"{symbol}_1W.png", output_dir / f"{symbol}_1D.png"
-    for frame, path, label, emas, threshold in ((weekly, paths[0], "1W", [], 5.0),
-                                                (daily, paths[1], "1D", ["EMA10", "EMA20", "EMA50", "EMA200"], 3.0)):
+    for frame, path, label, emas, threshold, key in ((weekly, paths[0], "1W", [], 5.0, "1w"),
+                                                    (daily, paths[1], "1D", ["EMA10", "EMA20", "EMA50", "EMA200"], 3.0, "1d")):
         if frame.empty:
             continue
-        _render_candles_with_annotations(symbol, frame, path, label, threshold, emas)
+        state = (wave_states or {}).get(key) or analyze_wave_state(frame, threshold)
+        markers = (reversal_summaries or {}).get(key)
+        _render_candles_with_annotations(symbol, frame, path, label, threshold, emas,
+                                         wave_state=state, reversal_summary=markers)
     return paths
 
 
@@ -612,7 +826,8 @@ def evaluate_stage1_at_index(df: pd.DataFrame, idx: int) -> Optional[dict[str, A
         return None
     prev10 = float(df.High.iloc[idx - 10:idx].max())
     ret6 = float(r.Return_6m_Pct) if pd.notna(r.get("Return_6m_Pct")) else 0.0
-    reversal = bool(detect_candlestick_patterns(df.iloc[max(0,idx-2):idx+1])["bullish"])
+    reversal = bool(detect_candlestick_patterns(df.iloc[:idx+1])["bullish"] and
+                    detect_candlestick_patterns(df.iloc[:idx+1])["bullish"] != ["Breakout"])
     breakout = close > prev10 and volume > 1.5 * vol_ma and ret6 <= 25.0
     swing_lows = extract_zigzag_pivots(df.iloc[:idx+1], 3.0)
     prior_support = next((float(p["price"]) for p in reversed(swing_lows) if p["type"] == "low"), float(r.EMA20))
@@ -638,13 +853,17 @@ def render_chart(symbol: str, df: pd.DataFrame, output_dir: Path = CHARTS_DIR) -
 
 
 def render_custom_timeframe_chart(ticker: str, timeframe: str, frame: pd.DataFrame,
-                                  output_dir: Path = CHARTS_DIR) -> Path:
+                                  output_dir: Path = CHARTS_DIR,
+                                  wave_state: dict[str, Any] | None = None,
+                                  reversal_summary: list[dict[str, Any]] | None = None) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{ticker}_{timeframe}_custom.png"
     threshold = 5.0 if timeframe == "1wk" else 3.0
     emas = [c for c in ("EMA10", "EMA20", "EMA50", "EMA200") if c in frame]
     bars = 320 if timeframe in {"15m", "30m", "1h", "4h"} else 260
-    _render_candles_with_annotations(ticker, frame, path, timeframe, threshold, emas, tail_bars=bars)
+    _render_candles_with_annotations(ticker, frame, path, timeframe, threshold, emas,
+                                     tail_bars=bars, wave_state=wave_state,
+                                     reversal_summary=reversal_summary)
     return path
 
 
@@ -669,6 +888,12 @@ def _prepare_symbol(symbol: str, require_setup: bool, render_charts: bool) -> Op
     daily_wave_probability = estimate_wave_probabilities(ind, 3.0)
     weekly_wave_probability = estimate_wave_probabilities(weekly, 5.0) if not weekly.empty else {}
     candle_signals = detect_candlestick_patterns(ind)
+    wave_state_1d = analyze_wave_state(ind, 3.0, daily_pivots)
+    wave_state_1w = analyze_wave_state(weekly, 5.0, weekly_pivots) if not weekly.empty else analyze_wave_state(pd.DataFrame(), 5.0)
+    reversal_summary_1d = detect_reversal_summary(ind, wave_state_1d)
+    reversal_summary_1w = detect_reversal_summary(weekly, wave_state_1w) if not weekly.empty else []
+    wave_state_1d["reversal_summary"] = reversal_summary_1d
+    wave_state_1w["reversal_summary"] = reversal_summary_1w
     current = ind.iloc[-1]
     ret6 = float(current.Return_6m_Pct) if pd.notna(current.Return_6m_Pct) else 0.0
     ret3 = float(current.Return_3d_Pct) if pd.notna(current.Return_3d_Pct) else 0.0
@@ -684,11 +909,14 @@ def _prepare_symbol(symbol: str, require_setup: bool, render_charts: bool) -> Op
     metrics["symbol"] = symbol
     metrics.update({"return_6m_pct": round(ret6,2), "return_3d_pct": round(ret3,2), "pullback_20d_pct": round(float(current.Pullback_20d_Pct),2), "overextended": overextended,
                     "candlestick_patterns": candle_signals, "zigzag_1d": daily_pivots, "zigzag_1w": weekly_pivots,
-                    "wave_probability_1d": daily_wave_probability, "wave_probability_1w": weekly_wave_probability})
+                    "wave_probability_1d": daily_wave_probability, "wave_probability_1w": weekly_wave_probability,
+                    "wave_state_1d": wave_state_1d, "wave_state_1w": wave_state_1w,
+                    "reversal_summary": reversal_summary_1d})
     metrics.update(fundamental_metrics)
     if render_charts:
         try:
-            weekly_path, daily_path = render_multi_charts(symbol, ind, weekly) if not weekly.empty else (Path(""), render_chart(symbol, ind))
+            weekly_path, daily_path = render_multi_charts(symbol, ind, weekly, wave_states={"1d": wave_state_1d, "1w": wave_state_1w},
+                                                           reversal_summaries={"1d": reversal_summary_1d, "1w": reversal_summary_1w}) if not weekly.empty else (Path(""), render_chart(symbol, ind))
             metrics["chart_path"] = str(daily_path)
             metrics["chart_path_1w"] = str(weekly_path) if str(weekly_path) != "." else ""
             metrics["chart_path_1d"] = str(daily_path)

@@ -70,9 +70,12 @@ def _targeted_analysis_section(items: list[dict[str, Any]] | None) -> str:
     for item in items:
         chart = _chart_uri(str(item.get("chart_path", "")))
         image = f'<img class="chart" src="{chart}" alt="{_safe(item.get("ticker"))} {_safe(item.get("timeframe"))} chart">' if chart else '<div class="chart-empty">ไม่มีข้อมูล/กราฟสำหรับ timeframe นี้</div>'
-        patterns = item.get("candlestick_patterns", {}).get("bullish", [])
+        patterns = [x.get("label", "") for x in item.get("reversal_summary", [])]
         probs = item.get("wave_probability", {})
-        cards.append(f'''<article class="stock-card targeted-card"><header class="stock-head"><div><span class="badge setup">{_safe(item.get("timeframe"))}</span><h2>{_safe(item.get("ticker"))}</h2></div><div class="score"><strong>{_safe(item.get("latest_close", "N/A"))} ฿</strong><small>เปลี่ยนแปลง {_safe(item.get("change_pct", 0))}%</small></div></header><div class="wave-banner wave-wait"><b>Wave/Pivot count (heuristic)</b><span>{_safe(item.get("pivot_summary", "ข้อมูล pivot ไม่พอ"))}</span></div><div class="metrics"><div><small>Wave scenarios</small><b>W3 { _safe(probs.get("wave_3_continuation_pct", "N/A"))}% · Pullback {_safe(probs.get("wave_2_4_pullback_pct", "N/A"))}% · W5 {_safe(probs.get("wave_5_exhaustion_pct", "N/A"))}%</b></div><div><small>Bullish reversals</small><b>{_safe(", ".join(patterns) if patterns else "ไม่พบ pattern ล่าสุด")}</b></div><div><small>แท่งข้อมูล</small><b>{_safe(item.get("bar_count", 0))} bars</b></div></div>{image}</article>''')
+        state = item.get("wave_state") or {}
+        points = " → ".join(f"{p.get('label','')} {float(p.get('price',0)):.2f}" for p in state.get("pivots", []) if p.get("label"))
+        wave_text = f"{state.get('current_wave', 'N/A')}: {points or item.get('pivot_summary', 'ข้อมูล pivot ไม่พอ')} | Target {state.get('target_fib', 'N/A')} / SL {state.get('invalidation', 'N/A')}"
+        cards.append(f'''<article class="stock-card targeted-card"><header class="stock-head"><div><span class="badge setup">{_safe(item.get("timeframe"))}</span><h2>{_safe(item.get("ticker"))}</h2></div><div class="score"><strong>{_safe(item.get("latest_close", "N/A"))} ฿</strong><small>เปลี่ยนแปลง {_safe(item.get("change_pct", 0))}%</small></div></header><div class="wave-banner wave-wait"><b>Validated Wave State</b><span>{_safe(wave_text)}</span></div><div class="metrics"><div><small>Wave scenarios</small><b>W3 { _safe(probs.get("wave_3_continuation_pct", "N/A"))}% · Pullback {_safe(probs.get("wave_2_4_pullback_pct", "N/A"))}% · W5 {_safe(probs.get("wave_5_exhaustion_pct", "N/A"))}%</b></div><div><small>Bullish reversals / breakout markers</small><b>{_safe(", ".join(patterns) if patterns else "ไม่พบ marker ที่ผ่านกฎ")}</b></div><div><small>แท่งข้อมูล</small><b>{_safe(item.get("bar_count", 0))} bars</b></div></div>{image}</article>''')
     return '<section class="targeted-results"><h2 class="section-title">Targeted Multi-Timeframe Analysis</h2>' + "".join(cards) + "</section>"
 
 
@@ -121,7 +124,20 @@ def generate_html_report(top_stocks: list[dict[str, Any]], total_screened: int =
         weekly_chart = _chart_uri(str(stock.get("chart_path_1w", "")))
         daily_chart = _chart_uri(str(stock.get("chart_path_1d", stock.get("chart_path", ""))))
         wave_signal = str(stock.get("wave_action_signal", "WAIT_PULLBACK"))
-        wave_cls = "wave-buy" if wave_signal == "BUY_WAVE_START" else "wave-avoid" if wave_signal == "AVOID_WAVE_END" else "wave-wait"
+        wave_state_1d = stock.get("wave_state_1d") or {}
+        wave_state_1w = stock.get("wave_state_1w") or {}
+        wave_cls = "wave-buy" if wave_signal == "BUY_WAVE_START" else "wave-avoid" if wave_signal == "AVOID_WAVE_END" or wave_state_1d.get("corrective_phase") else "wave-wait"
+        def describe_wave_state(state: dict, fallback: str) -> str:
+            points = " → ".join(f"{p.get('label','')} {float(p.get('price',0)):.2f}" for p in state.get("pivots", []) if p.get("label"))
+            return f"{state.get('current_wave', 'N/A')}: {points or state.get('summary', fallback)}"
+        wave_summary = f"1D: {describe_wave_state(wave_state_1d, stock.get('elliott_wave_position', 'ยังไม่มีผลนับคลื่น'))} | 1W: {describe_wave_state(wave_state_1w, 'ยังไม่มี weekly count')}"
+        if wave_state_1d.get("corrective_phase") and not wave_state_1d.get("new_cycle_setup"):
+            wave_summary = "⚠️ พักฐาน A-B-C — รอย่อจบ C | " + wave_summary
+        elif wave_state_1d.get("new_cycle_setup"):
+            wave_summary = "🌱 จบคลื่น C / เตรียมขึ้นรอบใหม่ | " + wave_summary
+        fib_targets = "100%: " + (f"{float(wave_state_1d['target_fib_100']):.2f}" if wave_state_1d.get("target_fib_100") is not None else "N/A") + " ฿ · 161.8%: " + (f"{float(wave_state_1d['target_fib_1618']):.2f}" if wave_state_1d.get("target_fib_1618") is not None else "N/A") + " ฿"
+        shared_reversals = stock.get("reversal_summary") or []
+        reversal_text = "; ".join(x.get("label", "") for x in shared_reversals) or stock.get("candlestick_signal_th", "ไม่พบ bullish reversal ที่ผ่านกฎ")
         weekly_html = f'<details class="chart-details" open><summary>กราฟ Weekly (1W)</summary><img class="chart" src="{weekly_chart}" alt="{symbol} Weekly Elliott Wave chart"></details>' if weekly_chart else '<details class="chart-details"><summary>กราฟ Weekly (1W)</summary><div class="chart-empty">ไม่มีภาพกราฟ 1W</div></details>'
         daily_html = f'<details class="chart-details" open><summary>กราฟ Daily (1D)</summary><img class="chart" src="{daily_chart}" alt="{symbol} Daily Elliott Wave chart"></details>' if daily_chart else '<details class="chart-details"><summary>กราฟ Daily (1D)</summary><div class="chart-empty">ไม่มีภาพกราฟ 1D</div></details>'
         wave_prob_1w = stock.get("wave_probability_1w") or {}
@@ -159,7 +175,7 @@ def generate_html_report(top_stocks: list[dict[str, Any]], total_screened: int =
           <div><small>Accumulation Quality</small><b>{fmt('accumulation_quality_score',1)}/100</b></div><div><small>Entry Quality</small><b>{fmt('entry_quality_score',1)}/100</b></div>
           <div><small>Risk/Reward Score</small><b>{fmt('risk_reward_score',1)}/100</b></div><div><small>Data Quality</small><b>{fmt('data_quality_score',1)}/100</b></div>
         </div>
-        <div class="wave-banner {wave_cls}"><b>{_safe(wave_signal)}</b><span>{_safe(stock.get('elliott_wave_position','ยังไม่มีผลนับคลื่น'))}</span></div>
+        <div class="wave-banner {wave_cls}"><b>{_safe(wave_signal)}</b><span>{_safe(wave_summary)}</span></div>
         <div class="wave-prob-grid">{wave_probability_panel('ความน่าจะเป็นคลื่น 1W',wave_prob_1w)}{wave_probability_panel('ความน่าจะเป็นคลื่น 1D',wave_prob_1d)}</div><p class="prob-note">เปอร์เซ็นต์เป็นน้ำหนักจากกฎทางเทคนิคและ ZigZag เพื่อเปรียบเทียบ 3 สถานการณ์ ไม่ใช่ความน่าจะเป็นทางสถิติหรือการรับประกันทิศทาง</p>
         <div class="metrics"><div><small>Current Price</small><b>{fmt('current_price')} ฿</b></div><div><small>Float Absorption (proxy)</small><b>{absorption_text}</b><small>{_safe(stock.get('float_source','Unavailable'))}</small></div>
         <div><small>Breakout Confirmation</small><b>{_safe(stock.get('breakout_confirmation_status','N/A'))}</b></div><div><small>Risk / Reward</small><b>{fmt('risk_reward_ratio',2)} : 1</b></div></div>
@@ -168,8 +184,8 @@ def generate_html_report(top_stocks: list[dict[str, Any]], total_screened: int =
         <div class="metrics"><div><small>Distance from EMA10</small><b>{fmt('ema10_distance_pct')}%</b></div><div><small>Distance from EMA20</small><b>{fmt('ema20_distance_pct')}%</b></div><div><small>Distance from Resistance</small><b>{fmt('resistance_distance_pct')}%</b></div><div><small>AI Fundamental Data</small><b>{_safe(stock.get('fundamental_data_source','N/A'))}</b></div></div>
         <div class="notice"><b>ทำไมระบบให้ {decision}</b><ul>{reasons_html}</ul></div>
         <div class="notice warning"><b>False Breakout / Data Warnings</b><ul>{warnings_html}</ul><p>Data coverage: {fmt('data_quality_coverage_pct',1)}% | Missing: {missing_html}</p></div>
-        <div class="wave-levels"><div><small>Invalidation Level (จุดยอมแพ้)</small><b class="negative">{fmt('invalidation_level')} ฿</b></div><div><small>Wave Target (เป้าหมายคลื่นถัดไป)</small><b class="positive">{fmt('wave_target_price')} ฿</b></div><div><small>กำไรสุทธิคาดการณ์คลื่น (10,000 ฿)</small><b>{fmt('expected_net_profit_thb')} ฿</b></div></div>
-        <div class="notice"><b>Candlestick Signal</b><p>{_safe(stock.get('candlestick_signal_th','ไม่มีรูปแบบแท่งเทียนที่ยืนยัน'))}</p></div>
+        <div class="wave-levels"><div><small>Invalidation Level (จุดยอมแพ้)</small><b class="negative">{fmt('invalidation_level')} ฿</b></div><div><small>Wave Target (เป้าหมายคลื่นถัดไป)</small><b class="positive">{fmt('wave_target_price')} ฿</b><small>Fib extensions — {fib_targets}</small></div><div><small>กำไรสุทธิคาดการณ์คลื่น (10,000 ฿)</small><b>{fmt('expected_net_profit_thb')} ฿</b></div></div>
+        <div class="notice"><b>Candlestick Signal (shared with chart)</b><p>{_safe(reversal_text)}</p></div>
         <div class="stock-content chart-pair">{weekly_html}{daily_html}<div class="analysis"><h3>แนวโน้มและเหตุผล</h3><p>{_safe(stock.get('trend_reasoning'))}</p><h3>องค์ประกอบ Accumulation Score</h3><ul>{comp_html}</ul><p>{_safe(' | '.join(stock.get('accumulation_reasons', [])))}</p><h3>สถานการณ์ย้อนหลัง 6 เดือน</h3><p>{_safe(stock.get('six_month_context_summary'))}</p><h3>Daily News Trend</h3><p>{_safe(stock.get('deep_trend_catalyst'))}</p><h3>ข่าวที่เกี่ยวข้อง</h3><ul>{headlines_html}</ul></div></div></article>'''
         stock_cards[decision].append(card)
     if not any(stock_cards.values()):

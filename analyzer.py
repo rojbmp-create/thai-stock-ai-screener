@@ -87,6 +87,8 @@ def _build_prompt(candidate: dict[str, Any], news_bundle: dict[str, Any], themes
 - Candlestick ล่าสุด: {candidate.get('candlestick_patterns', {})}
 - Rule-based wave scenario weights 1W: {candidate.get('wave_probability_1w', {})}
 - Rule-based wave scenario weights 1D: {candidate.get('wave_probability_1d', {})}
+- Validated shared wave state 1D/1W: {candidate.get('wave_state_1d', {})} | {candidate.get('wave_state_1w', {})}
+- Strict, context-qualified reversal marker summary shared with the chart: {candidate.get('reversal_summary', [])}
 - 126-day context: {candidate.get('six_month_context_summary', 'ไม่มีข้อมูล')}
 - Sector: {news_bundle.get('sector', '')} | Industry: {news_bundle.get('industry', '')}
 
@@ -239,9 +241,14 @@ def analyze_candidates(
                 parsed = StockEvaluationSchema.model_validate_json(response.text)
             if parsed is None:
                 raise ValueError("Empty structured response from Gemini")
-            wave_action = parsed.wave_action_signal
-            invalidation = max(0.01, float(parsed.invalidation_level))
-            target_price = max(0.01, float(parsed.wave_target_price))
+            wave_state_1d = candidate.get("wave_state_1d", {})
+            wave_state_1w = candidate.get("wave_state_1w", {})
+            reversal_summary = candidate.get("reversal_summary", [])
+            wave_action = ("BUY_WAVE_START" if wave_state_1d.get("new_cycle_setup") or wave_state_1d.get("active_w3") else
+                           "WAIT_PULLBACK" if wave_state_1d.get("corrective_phase") or parsed.wave_action_signal == "BUY_WAVE_START" else
+                           parsed.wave_action_signal)
+            invalidation = max(0.01, float(wave_state_1d.get("invalidation") or parsed.invalidation_level))
+            target_price = max(0.01, float(wave_state_1d.get("target_fib") or parsed.wave_target_price))
             plan = _trade_plan(candidate, float(parsed.entry_price), target_price, invalidation)
             record = {
                 "symbol": symbol, "close": candidate.get("close", 0), "setup_type": parsed.setup_type or candidate.get("setup_type", ""),
@@ -251,11 +258,15 @@ def analyze_candidates(
                 "chart_path_1w": candidate.get("chart_path_1w", ""), "chart_path_1d": candidate.get("chart_path_1d", chart_path),
                 "zigzag_1w": candidate.get("zigzag_1w", []), "zigzag_1d": candidate.get("zigzag_1d", []),
                 "candlestick_patterns": candidate.get("candlestick_patterns", {}),
+                "reversal_summary": reversal_summary,
+                "wave_state_1d": wave_state_1d, "wave_state_1w": wave_state_1w,
                 "wave_probability_1w": candidate.get("wave_probability_1w", {}),
                 "wave_probability_1d": candidate.get("wave_probability_1d", {}),
                 "return_6m_pct": candidate.get("return_6m_pct"), "return_3d_pct": candidate.get("return_3d_pct"),
-                "elliott_wave_position": parsed.elliott_wave_position.strip(), "wave_action_signal": wave_action,
-                "candlestick_signal_th": parsed.candlestick_signal_th.strip(), "invalidation_level": round(invalidation, 2),
+                "elliott_wave_position": f"1D: {wave_state_1d.get('summary', parsed.elliott_wave_position.strip())} | 1W: {wave_state_1w.get('summary', 'ยังไม่มี weekly count')}",
+                "wave_action_signal": wave_action,
+                "candlestick_signal_th": ("; ".join(x.get("label", "") for x in reversal_summary) or "ไม่พบ bullish reversal ที่ผ่าน trend-context และ geometry rules"),
+                "invalidation_level": round(invalidation, 2),
                 "wave_target_price": round(target_price, 2),
                 "news_summary": parsed.news_summary.strip(), "accumulation_analysis": parsed.accumulation_analysis.strip(),
                 "six_month_context_summary": parsed.six_month_context_summary.strip(), "deep_trend_catalyst": parsed.deep_trend_catalyst.strip(),

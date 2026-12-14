@@ -14,7 +14,8 @@ from backtester import run_backtest
 from daily_trend_radar import get_radar_tickers, run_daily_trend_radar
 from news_fetcher import fetch_stock_news_bundle
 from notifier import notify_results
-from screener import (CUSTOM_TIMEFRAME_SPECS, compute_indicators, detect_candlestick_patterns,
+from screener import (CUSTOM_TIMEFRAME_SPECS, analyze_wave_state, compute_indicators, detect_candlestick_patterns,
+                      detect_reversal_summary,
                       download_latest_prices, evaluate_specific_tickers, extract_zigzag_pivots,
                       fetch_custom_timeframe_data, normalize_custom_ticker,
                       render_custom_timeframe_chart, screen_stocks, estimate_wave_probabilities)
@@ -116,7 +117,8 @@ def _read_previous_top10() -> list[dict]:
         logger.warning("Could not preserve previous Top 10 report data: %s", exc)
         return []
     list_fields = {"zigzag_1w", "zigzag_1d", "decision_reasons", "false_breakout_warnings", "accumulation_reasons", "missing_data", "news_headlines", "matched_daily_trends"}
-    dict_fields = {"candlestick_patterns", "wave_probability_1w", "wave_probability_1d", "accumulation_components", "suggested_entry_zone"}
+    dict_fields = {"candlestick_patterns", "wave_probability_1w", "wave_probability_1d", "accumulation_components", "suggested_entry_zone", "wave_state_1d", "wave_state_1w"}
+    list_fields.add("reversal_summary")
     for row in rows:
         for key in list_fields | dict_fields:
             value = row.get(key)
@@ -146,18 +148,23 @@ def run_targeted_analysis(tickers: list[str], timeframes: list[str], open_browse
                 results.append({"ticker": ticker, "timeframe": timeframe, "bar_count": len(raw), "chart_path": ""})
                 continue
             frame = compute_indicators(raw)
-            pivots = extract_zigzag_pivots(frame, 5.0 if timeframe == "1wk" else 3.0)
+            threshold = 5.0 if timeframe == "1wk" else 3.0
+            pivots = extract_zigzag_pivots(frame, threshold)
+            wave_state = analyze_wave_state(frame, threshold, pivots)
+            reversal_summary = detect_reversal_summary(frame, wave_state)
+            wave_state["reversal_summary"] = reversal_summary
             patterns = detect_candlestick_patterns(frame)
-            probs = estimate_wave_probabilities(frame, 5.0 if timeframe == "1wk" else 3.0)
-            chart = render_custom_timeframe_chart(ticker, timeframe, frame)
+            probs = estimate_wave_probabilities(frame, threshold)
+            chart = render_custom_timeframe_chart(ticker, timeframe, frame, wave_state=wave_state,
+                                                  reversal_summary=reversal_summary)
             close = float(frame.Close.iloc[-1])
             prev = float(frame.Close.iloc[-2]) if len(frame) > 1 else close
-            labels = ["0", "W1", "W2", "W3", "W4", "W5"][-len(pivots):] if len(pivots) >= 5 else ["0", "A", "B", "C"][-len(pivots):]
-            summary = " → ".join(f"{label} {pivot['price']:.2f}" for label, pivot in zip(labels, pivots[-len(labels):])) or "ข้อมูล pivot ไม่พอ"
             results.append({"ticker": ticker, "timeframe": timeframe, "latest_close": round(close, 2),
                             "change_pct": round((close / prev - 1) * 100, 2) if prev else 0,
                             "bar_count": len(frame), "candlestick_patterns": patterns,
-                            "wave_probability": probs, "pivot_summary": summary, "chart_path": str(chart)})
+                            "wave_probability": probs, "pivot_summary": wave_state.get("summary", "ข้อมูล pivot ไม่พอ"),
+                            "wave_state": wave_state, "reversal_summary": reversal_summary,
+                            "chart_path": str(chart)})
 
     watchlist = _load_watchlist()
     watchlist = _refresh_watchlist_prices(watchlist, set(normalized_tickers))
