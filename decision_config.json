@@ -1,0 +1,26 @@
+{
+  "version": 5,
+  "weights": {
+    "fundamental_quality": 20,
+    "news_catalyst": 5,
+    "trend_strength": 25,
+    "accumulation_quality": 15,
+    "entry_quality": 20,
+    "risk_reward": 10,
+    "data_quality": 5
+  },
+  "thresholds": {
+    "buy_min_stock_quality": 45,
+    "buy_min_trend_strength": 60,
+    "buy_min_entry_quality": 65,
+    "buy_min_risk_reward": 1.5,
+    "buy_min_data_quality": 60,
+    "overextension_vs_entry_pct": 3.0,
+    "max_ema10_distance_pct": 5.0,
+    "max_ema20_distance_pct": 8.0,
+    "breakout_volume_ratio": 1.5,
+    "resistance_lookback": 20,
+    "round_trip_fee_pct": 0.35,
+    "portfolio_thb": 10000.0
+  }
+}

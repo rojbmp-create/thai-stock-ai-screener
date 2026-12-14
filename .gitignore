@@ -1,0 +1,11 @@
+.env
+.venv/
+**/__pycache__/
+*.py[cod]
+charts/*.png
+output/
+public/index.html
+.firebaserc
+.firebase/
+firebase-debug.log
+ui-debug.log

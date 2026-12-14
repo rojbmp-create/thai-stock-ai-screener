@@ -1,0 +1,53 @@
+name: Thai Stock AI Daily Scan
+
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub Actions uses UTC: 09:15 and 17:20 Asia/Bangkok (UTC+7), weekdays.
+    - cron: '15 2 * * 1-5'
+    - cron: '20 10 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thai-stock-ai-daily-scan
+  cancel-in-progress: false
+
+jobs:
+  scan-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run full-market scan and generate report
+        run: python app.py --no-browser
+        env:
+          PYTHONUNBUFFERED: '1'
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PORTFOLIO_SIZE_THB: ${{ secrets.PORTFOLIO_SIZE_THB }}
+          MAX_POSITIONS: ${{ secrets.MAX_POSITIONS }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEB_REPORT_URL: ${{ secrets.WEB_REPORT_URL }}
+
+      - name: Deploy fresh report to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ secrets.FIREBASE_PROJECT_ID }}
+          channelId: live

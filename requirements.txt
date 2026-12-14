@@ -1,0 +1,11 @@
+yfinance
+pandas
+numpy
+mplfinance
+six
+google-genai
+pydantic
+pillow
+python-dotenv
+requests
+beautifulsoup4
