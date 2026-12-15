@@ -249,7 +249,8 @@ def run_daily_pipeline(refresh_stocks: bool = False, open_browser: bool = True) 
 
     logger.info("Step 5/5: Generate and open HTML dashboard")
     report = notify_results(top10, total_screened=len(screened), open_browser=open_browser,
-                            daily_trends=themes, radar_headlines=radar.get("headlines", []), watchlist=watchlist)
+                            daily_trends=themes, radar_headlines=radar.get("headlines", []), watchlist=watchlist,
+                            targeted_analysis=None)
     logger.info("Dual-Engine pipeline complete. Report: %s", report)
 
 

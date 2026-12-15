@@ -13,7 +13,7 @@ on:
         default: '15m,1h,1d'
         type: string
   schedule:
-    # GitHub Actions uses UTC: 09:15 and 17:20 Asia/Bangkok (UTC+7), weekdays.
+    # GitHub Actions uses UTC: 09:15 pre-market and 17:20 end-of-day ICT, weekdays.
     - cron: '15 2 * * 1-5'
     - cron: '20 10 * * 1-5'
 
@@ -62,7 +62,12 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WEB_REPORT_URL: ${{ secrets.WEB_REPORT_URL }}
 
+      - name: Verify generated Firebase entry point
+        if: ${{ success() }}
+        run: test -s public/index.html
+
       - name: Deploy fresh report to Firebase Hosting
+        if: ${{ success() }}
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
