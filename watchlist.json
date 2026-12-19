@@ -1,5 +1,53 @@
 {
-  "manual": [],
-  "ai_auto": [],
-  "closed_history": []
+  "manual": [
+    {
+      "ticker": "GLOBAL.BK",
+      "entry_price": 7.22,
+      "budget_thb": 5000,
+      "target_price": 9.6,
+      "stop_loss": 6.8,
+      "entry_date": "2026-12-14",
+      "note": "ย้ายจาก AI Auto"
+    },
+    {
+      "ticker": "BDMS.BK",
+      "entry_price": 20.9,
+      "budget_thb": 5000,
+      "target_price": 23.39,
+      "stop_loss": 18.61,
+      "entry_date": "2026-12-15",
+      "note": "ย้ายจาก AI Auto"
+    }
+  ],
+  "ai_auto": [
+    {
+      "ticker": "BDMS.BK",
+      "entry_price": 20.55,
+      "budget_thb": 5000,
+      "target_price": 22.74,
+      "stop_loss": 18.61,
+      "entry_date": "2026-12-18",
+      "note": "AI screener paper trade",
+      "signal_date": "2026-12-18",
+      "latest_close": 20.549999237060547,
+      "daily_change_pct": 0,
+      "shares": 243,
+      "net_pnl_thb": -16.98,
+      "net_pnl_pct": -0.34,
+      "status": "🟢 Holding"
+    }
+  ],
+  "closed_history": [
+    {
+      "ticker": "AP.BK",
+      "entry_price": 8.38,
+      "budget_thb": 5000,
+      "target_price": 10.21,
+      "stop_loss": 7.67,
+      "entry_date": "2026-12-14",
+      "note": "ย้ายจาก AI Auto",
+      "source": "manual",
+      "closed_date": "2026-12-19"
+    }
+  ]
 }
